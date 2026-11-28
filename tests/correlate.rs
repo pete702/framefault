@@ -866,7 +866,7 @@ fn verdict_and_next_steps_are_redacted_in_report() {
     let report =
         framefault::report::markdown_for_incident(&SystemContext::default(), &incident, None);
     assert!(!report.contains("alice"), "unredacted PII: {report}");
-    assert!(report.contains("C:\\Users\\%USERPROFILE%"), "{report}");
+    assert!(report.contains("C:\\Users\\[REDACTED-USER]"), "{report}");
     assert!(
         report.contains("> Note: Historical evidence from"),
         "rule note missing from report: {report}"
@@ -1134,4 +1134,67 @@ fn user_mode_minidump_produces_a_decoded_incident() {
         finding.next_steps
     );
     assert_eq!(incidents[0].time, signals[0].t);
+}
+
+#[test]
+fn dmp_and_event_1000_merge_into_one_high_confidence_finding() {
+    let unique = format!(
+        "Game.exe.{}-{}.dmp",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock")
+            .as_nanos()
+    );
+    let path = std::env::temp_dir().join(unique);
+    std::fs::write(&path, mdmp_bytes()).expect("write synthetic minidump");
+
+    let mut signals = framefault::sources::dmp::scan(&path);
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(signals.len(), 1, "explicit dump must produce one signal");
+    let dump = signals.pop().expect("minidump signal");
+    assert_eq!(dump.get("AppName"), Some("Game.exe"));
+
+    let mut event = Signal::new("eventlog", dump.t);
+    event.provider = "Application Error".to_owned();
+    event.event_id = Some(1000);
+    event
+        .fields
+        .insert("channel".to_owned(), "Application".to_owned());
+    event
+        .fields
+        .insert("FaultingApplicationName".to_owned(), "Game.exe".to_owned());
+    event
+        .fields
+        .insert("FaultingModuleName".to_owned(), "Game.dll".to_owned());
+    event
+        .fields
+        .insert("ExceptionCode".to_owned(), "0xC0000005".to_owned());
+    event.detail = "Faulting application name: Game.exe".to_owned();
+
+    let ruleset = framefault::rules::load();
+    let analysis = framefault::correlate::run(&[dump, event], &ruleset);
+    let Analysis::Results { incidents, .. } = &analysis else {
+        panic!("expected incidents, got {analysis:?}");
+    };
+    assert_eq!(incidents.len(), 1, "dmp + Event 1000 must be one incident");
+    let finding = incidents[0]
+        .findings
+        .iter()
+        .find(|finding| finding.verdict.contains("ACCESS_VIOLATION"))
+        .unwrap_or_else(|| panic!("merged finding missing: {:#?}", incidents[0]));
+    assert_eq!(finding.source_count, 2, "{finding:#?}");
+    assert_eq!(finding.confidence, "High", "{finding:#?}");
+    assert_eq!(finding.evidence.len(), 2, "{finding:#?}");
+    assert!(
+        finding.evidence.iter().any(|line| line.contains("| dmp |")),
+        "minidump evidence missing: {finding:#?}"
+    );
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line.contains("| eventlog |")),
+        "Event 1000 evidence missing: {finding:#?}"
+    );
 }

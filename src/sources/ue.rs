@@ -55,10 +55,7 @@ pub fn scan(root: &Path) -> Vec<Signal> {
         // and accept any dropped .xml that actually contains CrashContext.
         let canonical = name.eq_ignore_ascii_case("crashcontext.runtime-xml");
         let is_xml = is_xml_file(root);
-        let has_crash_context = is_xml
-            && fs::read_to_string(root)
-                .map(|text| text.to_ascii_lowercase().contains("<crashcontext"))
-                .unwrap_or(false);
+        let has_crash_context = is_xml && has_crash_context_tag(root);
         if canonical || has_crash_context {
             vec![root.to_path_buf()]
         } else {
@@ -199,5 +196,34 @@ mod tests {
             scan(&dir).is_empty(),
             "notes-crashcontext.xml without <CrashContext> must be ignored"
         );
+    }
+
+    #[test]
+    fn dropped_xml_probe_is_bounded_to_the_first_4_kib() {
+        let unique = format!(
+            "framefault-ue-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .expect("system clock")
+                .as_nanos()
+        );
+        let path = std::env::temp_dir().join(format!("{unique}.xml"));
+
+        fs::write(
+            &path,
+            "<CrashContext><GameName>Game</GameName></CrashContext>",
+        )
+        .expect("write accepted xml");
+        let accepted = scan(&path).len();
+
+        let mut far = vec![b' '; 4096];
+        far.extend_from_slice(b"<CrashContext><GameName>Game</GameName></CrashContext>");
+        fs::write(&path, far).expect("write late-tag xml");
+        let rejected = scan(&path).len();
+
+        let _ = fs::remove_file(&path);
+        assert_eq!(accepted, 1, "a tag inside the first 4 KiB must be accepted");
+        assert_eq!(rejected, 0, "a tag beyond 4 KiB must not trigger a scan");
     }
 }

@@ -140,7 +140,7 @@ jobs:
             found { print }
           ' CHANGELOG.md > "$section" 2>/dev/null || true
           {
-            echo "One clear verdict for every PC game crash. Read-only diagnostics for Event Log, WER, Unreal/Unity logs and game logs — with an anonymous report you can paste on a forum."
+            echo "One clear verdict for Windows apps, GPU drivers, BSODs, and PC game crashes. Read-only diagnostics across Event Log, WER, user-mode .dmp, Unreal/Unity logs, and app/game logs — with an anonymous report you can paste anywhere."
             echo
             if [ -s "$section" ]; then
               echo "**Changes**"

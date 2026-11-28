@@ -83,6 +83,9 @@ pub fn self_test() -> Result<(), String> {
     if report.contains("alice") || report.contains("192.168") {
         return Err("redaction leaked".to_owned());
     }
+    if !report.contains("[REDACTED-USER]") {
+        return Err("profile user was not redacted".to_owned());
+    }
     // Do not look for the literal product name: if USERNAME/COMPUTERNAME is
     // "FrameFault", redaction legitimately replaces it with [REDACTED-*].
     if !report.contains("Read-only | 0 Admin | No Drivers.") || !report.contains("Evidence chain:")

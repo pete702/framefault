@@ -1,6 +1,6 @@
 # FrameFault
 
-**One clear verdict for Windows apps, GPU drivers, BSODs, and PC game crashes.**
+**One clear verdict for Windows apps, GPU drivers, BSODs, and PC game crashes — with read-only diagnostics across Event Log, WER, user-mode .dmp, Unreal/Unity logs, and app/game logs.**
 
 [![Download the latest release](https://img.shields.io/badge/Download-latest_release-2ea44f?style=for-the-badge)](../../releases/latest)
 [![Release](https://img.shields.io/github/v/release/pete702/framefault?style=flat-square&label=release)](../../releases/latest)
@@ -16,7 +16,7 @@ FrameFault reads the crash evidence Windows already keeps — Event Log, WER rep
 
 **[Download the latest release](../../releases/latest)** · Windows 10/11 (64-bit)
 
-Unzip `framefault-v*-win64.zip`, run `framefault.exe`, and drop a crash folder — or a `.wer`, `.xml`, `.log` or user-mode `.dmp` file — onto the window. A dropped `.wer` is read as-is; folder discovery looks for `Report*.wer`. A dropped `.xml` is accepted when it contains `<CrashContext>`; folder discovery accepts the canonical `CrashContext.runtime-xml` and any `*crashcontext*.xml` whose first 4 KiB contains `<CrashContext>`. `.log` files are read as-is, and automatic scanning covers Unreal `Saved\Logs` and Unity `Player.log` under LocalLow. User-mode MDMP `.dmp` files are read from `%LOCALAPPDATA%\CrashDumps`, UE `Saved\Crashes`, or a dropped folder; kernel `PAGEDU64` dumps are intentionally not parsed.
+Unzip `framefault-v*-win64.zip`, run `framefault.exe`, and drop a crash folder — or a `.wer`, `.xml`, `.log` or user-mode `.dmp` file — onto the window. A dropped `.wer` is read as-is; folder discovery looks for `Report*.wer`. A dropped `.xml` is accepted when its first 4 KiB contains `<CrashContext>`; folder discovery accepts the canonical `CrashContext.runtime-xml` and any `*crashcontext*.xml` whose first 4 KiB contains `<CrashContext>`. `.log` files are read as-is, and automatic scanning covers Unreal `Saved\Logs` and Unity `Player.log` under LocalLow. User-mode MDMP `.dmp` files are read from `%LOCALAPPDATA%\CrashDumps`, UE `Saved\Crashes`, or a dropped folder; kernel `PAGEDU64` dumps are intentionally not parsed.
 
 FrameFault also scans Windows crash logs automatically on launch. When you have a verdict, **Copy Clean Report** puts an anonymous Markdown report on your clipboard.
 
@@ -29,7 +29,7 @@ Windows already records why an app or game crashed — across Event Viewer, WER 
 - **One verdict, not a data dump.** The newest crash is the anchor; related signals within ±15 seconds of any anchor are grouped into one incident (up to ~60 seconds across a chain of anchors).
 - **Evidence you can check.** Every verdict has a timestamped `Raw Proof` chain and an official Microsoft/vendor link.
 - **Next steps that make sense.** Remove the overclock, update the driver, disable MPO — not "reinstall Windows".
-- **Safe to share.** Current username/computer name, profile paths, SIDs, local IPs, GUIDs, SteamID64/keyed IDs, dash MACs with a hex letter or a MAC/Physical label, and serial-like tokens are irreversibly redacted before the report reaches your clipboard. Review the report before posting; names outside profile paths may remain.
+- **Safe to share.** Current username/computer name, profile paths, SIDs, local IPs, GUIDs, SteamID64/keyed IDs, dash/colon MACs (`AA-BB-CC-DD-EE-FF` / `AA:BB:CC:DD:EE:FF`) with a hex letter or a MAC/Physical label, and serial-like tokens are irreversibly redacted before the report reaches your clipboard. All-digit MACs in either format need a nearby MAC/Physical label. Review the report before posting; names outside profile paths may remain.
 
 ## See it in action
 
@@ -64,7 +64,7 @@ Next steps   Remove GPU overclock / undervolt
 - **100% read-only.** No admin/UAC, no kernel drivers, no registry edits, no kernel-dump parsing in this release.
 - **Nothing is uploaded.** There is no telemetry and no network upload; the clean report goes to your clipboard and you choose where to paste it.
 - **No app or game hooks.** FrameFault does not inject into, hook or modify any app or game process. It reads crash logs after the fact.
-- **Irreversible redaction with honest limits.** The current `USERNAME`/`COMPUTERNAME` (3+ characters; shorter names are skipped to avoid masking common words), `\Users\` / `Documents and Settings` profile paths, UNC paths, IPv4/IPv6, GUIDs, SIDs, emails, SteamID64, keyed IDs (`LoginId=` / `AccountId=` / `SteamId=`) and dash MACs (all-digit MACs need a MAC/Physical label) are masked. Names of other users outside profile paths may remain; hardware facts are kept because they matter for diagnosis. Review the copied report before posting.
+- **Irreversible redaction with honest limits.** The current `USERNAME`/`COMPUTERNAME` (3+ characters; shorter names are skipped to avoid masking common words), `\Users\` / `Documents and Settings` profile paths (the user name becomes `[REDACTED-USER]`), UNC paths, IPv4/IPv6, GUIDs, SIDs, emails, SteamID64, keyed IDs (`LoginId=` / `AccountId=` / `SteamId=`) and dash/colon MACs are masked; all-digit MACs in either format need a MAC/Physical label. Names of other users outside profile paths may remain; hardware facts are kept because they matter for diagnosis. Review the copied report before posting.
 
 ## FAQ
 

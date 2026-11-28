@@ -138,6 +138,7 @@ fn parse_dump(path: &Path, explicit: bool) -> Option<Signal> {
         .as_ref()
         .and_then(|list| module_for_address(list, address));
     let faulting_name = faulting.map(|module| module_basename(&module.name));
+    let process = process_name(path, modules.as_ref());
 
     let mut signal = Signal::new("dmp", time);
     signal.provider = faulting_name
@@ -146,6 +147,9 @@ fn parse_dump(path: &Path, explicit: bool) -> Option<Signal> {
     signal
         .fields
         .insert("ExceptionCode".to_owned(), format!("0x{code:08X}"));
+    if let Some(name) = &process {
+        signal.fields.insert("AppName".to_owned(), name.clone());
+    }
     if let Some(name) = &faulting_name {
         signal
             .fields
@@ -201,6 +205,32 @@ fn module_for_address(modules: &MinidumpModuleList, address: u64) -> Option<&Min
 
 fn module_basename(name: &str) -> String {
     name.rsplit(['\\', '/']).next().unwrap_or(name).to_owned()
+}
+
+/// Process name for the shared Event 1000 headline. Windows LocalDumps uses
+/// `<process>.exe.<pid>.dmp`; otherwise the first `.exe` module is the app.
+fn process_name(path: &Path, modules: Option<&MinidumpModuleList>) -> Option<String> {
+    process_name_from_filename(path).or_else(|| {
+        modules?.iter().find_map(|module| {
+            let name = module_basename(&module.name);
+            name.to_ascii_lowercase().ends_with(".exe").then_some(name)
+        })
+    })
+}
+
+fn process_name_from_filename(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_string_lossy();
+    let lower = name.to_ascii_lowercase();
+    let stem = if lower.ends_with(".dmp") {
+        &name[..name.len() - ".dmp".len()]
+    } else {
+        &name[..]
+    };
+    let stem_lower = stem.to_ascii_lowercase();
+    if let Some(pos) = stem_lower.find(".exe.") {
+        return Some(stem[..pos + ".exe".len()].to_owned());
+    }
+    stem_lower.ends_with(".exe").then(|| stem.to_owned())
 }
 
 fn is_gpu_module(name: &str) -> bool {
@@ -328,9 +358,17 @@ mod tests {
         ))
     }
 
+    fn unique_exe_dump_path() -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .expect("system clock")
+            .as_nanos();
+        std::env::temp_dir().join(format!("Game.exe.{nanos}.dmp"))
+    }
+
     #[test]
     fn synthetic_user_mode_minidump_is_parsed() {
-        let path = unique_temp_path("user.dmp");
+        let path = unique_exe_dump_path();
         fs::write(&path, synthetic_mdmp()).expect("write synthetic minidump");
 
         let signal = parse_dump(&path, true).expect("user-mode dump");
@@ -338,6 +376,7 @@ mod tests {
 
         assert_eq!(signal.source, "dmp");
         assert_eq!(signal.provider, "Game.dll");
+        assert_eq!(signal.get("AppName"), Some("Game.exe"));
         assert_eq!(signal.get("ExceptionCode"), Some("0xC0000005"));
         assert_eq!(signal.get("FaultingModule"), Some("Game.dll"));
         assert_eq!(signal.loaded_modules, vec![r"C:\Games\Game\Game.dll"]);

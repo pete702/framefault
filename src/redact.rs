@@ -65,6 +65,7 @@ fn find_ascii_ci(haystack: &str, needle: &str, from: usize) -> Option<usize> {
 }
 
 fn mask_profile_paths(input: &str) -> String {
+    const REPLACEMENT: &str = "[REDACTED-USER]";
     let mut out = mask_unc_servers(input);
     // Windows is case-insensitive: C:\users\alice must be masked too.
     for marker in [
@@ -80,8 +81,8 @@ fn mask_profile_paths(input: &str) -> String {
                 .find(['\\', '/'])
                 .map(|offset| name_start + offset)
                 .unwrap_or(out.len());
-            out.replace_range(name_start..end, "%USERPROFILE%");
-            cursor = name_start + "%USERPROFILE%".len();
+            out.replace_range(name_start..end, REPLACEMENT);
+            cursor = name_start + REPLACEMENT.len();
         }
     }
     out
@@ -679,7 +680,7 @@ mod tests {
     #[test]
     fn masks_any_drive_and_unc_paths() {
         let out = redact(r"D:\Users\bob\Saved\file.txt and \\nas01\profiles\alice\crash.log");
-        assert!(out.contains(r"D:\Users\%USERPROFILE%\Saved"));
+        assert!(out.contains(r"D:\Users\[REDACTED-USER]\Saved"));
         assert!(!out.contains("nas01"));
         assert!(!out.contains("profiles"));
         assert!(!out.contains("alice"), "UNC tail leaked: {out}");
@@ -782,11 +783,11 @@ mod tests {
     fn profile_paths_are_case_insensitive_and_documents_is_masked() {
         let out = redact(r"C:\users\alice\AppData\Local\file.txt");
         assert!(!out.contains("alice"), "{out}");
-        assert!(out.contains("%USERPROFILE%"), "{out}");
+        assert!(out.contains("[REDACTED-USER]"), "{out}");
 
         let out = redact(r"D:\Documents and Settings\bob\ntuser.dat");
         assert!(!out.contains("bob"), "{out}");
-        assert!(out.contains("%USERPROFILE%"), "{out}");
+        assert!(out.contains("[REDACTED-USER]"), "{out}");
     }
 
     #[test]

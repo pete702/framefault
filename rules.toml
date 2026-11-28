@@ -64,7 +64,7 @@ weight = 15
 verdict = "Intel Arc / Intel graphics driver stopped responding and recovered (TDR)"
 confidence = "High"
 next_steps = ["Update the Intel graphics driver", "Disable MPO", "Check GPU power and temperatures"]
-link = "https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/display-driver-stops-responding"
+link = "https://learn.microsoft.com/en-us/windows-hardware/drivers/display/timeout-detection-and-recovery"
 
 # ---------------------------------------------------------------------------
 # Memory / commit / pagefile
@@ -165,7 +165,7 @@ match_field = "ExceptionCode"
 weight = 30
 verdict = "User-mode application crash (minidump)"
 confidence = "High"
-link = "https://learn.microsoft.com/en-us/windows/win32/wer/minidump-files"
+link = "https://learn.microsoft.com/en-us/windows/win32/debug/minidump-files"
 
 [[rules]]
 id = "anticheat_dmp"
@@ -267,7 +267,7 @@ weight = 30
 verdict = "Out of video memory (D3D12/Vulkan) - check VRAM budget, texture streaming and pagefile"
 confidence = "High"
 next_steps = ["Lower texture quality and disable ray tracing", "Close GPU-heavy overlays", "Check RAM and pagefile headroom"]
-link = "https://learn.microsoft.com/en-us/windows/win32/direct3d12/out-of-memory-handling"
+link = "https://learn.microsoft.com/en-us/windows/win32/direct3d12/memory-management"
 
 [[rules]]
 id = "d3d12_vulkan_out_of_vram_ue_xml"
@@ -278,7 +278,7 @@ weight = 30
 verdict = "Out of video memory (D3D12/Vulkan) - check VRAM budget, texture streaming and pagefile"
 confidence = "High"
 next_steps = ["Lower texture quality and disable ray tracing", "Close GPU-heavy overlays", "Check RAM and pagefile headroom"]
-link = "https://learn.microsoft.com/en-us/windows/win32/direct3d12/out-of-memory-handling"
+link = "https://learn.microsoft.com/en-us/windows/win32/direct3d12/memory-management"
 
 [[rules]]
 id = "live_kernel_141"

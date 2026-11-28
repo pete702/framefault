@@ -3,7 +3,7 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration as StdDuration, Instant};
 
-use chrono::{Duration, Local};
+use chrono::{Duration, Local, NaiveDate};
 use eframe::egui::{
     self, Color32, FontData, FontFamily, FontInsert, FontPriority, InsertFontFamily, RichText,
     TextureHandle, Vec2,
@@ -68,6 +68,20 @@ fn is_saved_crashes_dir(path: &Path) -> bool {
             .eq_ignore_ascii_case("Saved")
     });
     crashes && saved
+}
+
+fn saved_crashes_dirs(root: &Path, max_depth: usize) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for entry in WalkDir::new(root)
+        .max_depth(max_depth)
+        .into_iter()
+        .flatten()
+    {
+        if entry.file_type().is_dir() && is_saved_crashes_dir(entry.path()) {
+            dirs.push(entry.path().to_path_buf());
+        }
+    }
+    dirs
 }
 
 /// Windows stores `ReportArchive\<folder>\Report.wer`, so WER roots must be
@@ -144,12 +158,11 @@ fn watch_directories() -> Vec<PathBuf> {
         if let Some(appdata) = local.parent() {
             dirs.push(appdata.join("LocalLow"));
         }
-        // A UE game keeps its crash dumps in <game>\Saved\Crashes, up to
-        // three levels below LocalAppData. The walk itself skips errors.
-        for entry in WalkDir::new(local).max_depth(3).into_iter().flatten() {
-            if entry.file_type().is_dir() && is_saved_crashes_dir(entry.path()) {
-                dirs.push(entry.path().to_path_buf());
-            }
+        // A UE game keeps its crash dumps in <game>\Saved\Crashes, four
+        // levels below LocalAppData (Publisher\Game\Saved\Crashes included),
+        // matching the automatic dump scan. The walk itself skips errors.
+        for dir in saved_crashes_dirs(local, 4) {
+            dirs.push(dir);
         }
     }
 
@@ -198,6 +211,14 @@ fn matches_filter(filter: IncidentFilter, query: &str, inc: &Incident) -> bool {
     query.is_empty() || lower.contains(&query)
 }
 
+fn incident_count_label(shown: usize, total: usize) -> String {
+    if shown == total {
+        format!("{total} incident(s)")
+    } else {
+        format!("Showing {shown} / {total} incident(s)")
+    }
+}
+
 pub struct App {
     ctx: SystemContext,
     analysis: Analysis,
@@ -234,6 +255,9 @@ pub struct App {
     /// change, so panels never clone incidents on every frame.
     cached_visible: Vec<Incident>,
     cache_dirty: bool,
+    /// Local date of the last cache rebuild, so an app left open across
+    /// midnight re-evaluates the 7d/14d/30d window.
+    last_refresh_date: NaiveDate,
 }
 
 fn install_system_fonts(ctx: &egui::Context) {
@@ -305,6 +329,7 @@ impl App {
             search_query: String::new(),
             cached_visible: Vec::new(),
             cache_dirty: true,
+            last_refresh_date: Local::now().date_naive(),
         };
         app.start_watcher(cc.egui_ctx.clone());
         app.start_scan();
@@ -462,11 +487,7 @@ impl App {
         self.copied = false;
         self.scanning = false;
         self.cache_dirty = true;
-        let count = self.total_incidents();
-        self.status = format!(
-            "Scanned {count} incident(s) | {}",
-            Local::now().format("%H:%M:%S")
-        );
+        self.status = format!("Scanned {}", Local::now().format("%H:%M:%S"));
         if queued {
             self.start_scan();
         }
@@ -508,6 +529,11 @@ impl App {
     /// count repeats inside the selected day window, but before hidden apps,
     /// category and search narrow the list.
     fn refresh_visible(&mut self) {
+        let today = Local::now().date_naive();
+        if self.last_refresh_date != today {
+            self.last_refresh_date = today;
+            self.cache_dirty = true;
+        }
         if !self.cache_dirty {
             return;
         }
@@ -909,17 +935,16 @@ impl App {
             env!("CARGO_PKG_VERSION")
         ));
         ui.separator();
+        ui.label(incident_count_label(
+            self.cached_visible.len(),
+            self.total_incidents(),
+        ));
+        ui.separator();
         ui.label(&self.status);
         if self.watching_active && self.path.is_none() {
             ui.separator();
             ui.label(RichText::new("Watching crash folders").small().weak());
         }
-        ui.separator();
-        ui.label(format!(
-            "Showing {} / {} incident(s)",
-            self.cached_visible.len(),
-            self.total_incidents()
-        ));
         ui.separator();
         ui.hyperlink_to("GitHub", GITHUB_URL);
     }
@@ -1095,6 +1120,7 @@ mod tests {
             search_query: String::new(),
             cached_visible: Vec::new(),
             cache_dirty: true,
+            last_refresh_date: Local::now().date_naive(),
         }
     }
 
@@ -1119,6 +1145,70 @@ mod tests {
         assert!(
             app.cached_visible.is_empty(),
             "a BSOD must not survive the Games/GPU filter"
+        );
+    }
+
+    #[test]
+    fn a_new_local_day_rebuilds_the_visible_cache() {
+        let mut app = idle_app();
+        let today = Local::now().date_naive();
+        let mut expired = bsod_incident();
+        expired.time = Local::now() - Duration::days(8);
+        app.analysis = Analysis::Results {
+            incidents: vec![expired.clone()],
+            note: None,
+        };
+        // Pretend yesterday's cache still contains the now-expired incident.
+        app.cached_visible = vec![expired];
+        app.cache_dirty = false;
+        app.last_refresh_date = today - Duration::days(1);
+
+        app.refresh_visible();
+
+        assert!(
+            app.cached_visible.is_empty(),
+            "an incident older than 7d must leave the cache after midnight"
+        );
+        assert_eq!(app.last_refresh_date, today);
+    }
+
+    #[test]
+    fn status_count_is_not_duplicated_when_nothing_is_filtered() {
+        assert_eq!(incident_count_label(8, 8), "8 incident(s)");
+        assert_eq!(incident_count_label(5, 8), "Showing 5 / 8 incident(s)");
+        assert_eq!(incident_count_label(0, 0), "0 incident(s)");
+    }
+
+    #[test]
+    fn watcher_finds_publisher_nested_saved_crashes() {
+        let unique = format!(
+            "framefault-watch-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock")
+                .as_nanos()
+        );
+        let root = std::env::temp_dir().join(unique);
+        let nested = root
+            .join("Publisher")
+            .join("Game")
+            .join("Saved")
+            .join("Crashes");
+        let direct = root.join("Game").join("Saved").join("Crashes");
+        std::fs::create_dir_all(&nested).expect("create nested crash dir");
+        std::fs::create_dir_all(&direct).expect("create direct crash dir");
+
+        let found = saved_crashes_dirs(&root, 4);
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert!(
+            found.contains(&nested),
+            "Publisher\\Game\\Saved\\Crashes must be watched: {found:?}"
+        );
+        assert!(
+            found.contains(&direct),
+            "Game\\Saved\\Crashes must still be watched: {found:?}"
         );
     }
 

@@ -196,16 +196,15 @@ pub fn headline(signal: &crate::model::Signal) -> Option<String> {
     Some(format!("{process} - ? ({module})"))
 }
 
-/// Minidump headline: faulting module plus the decoded exception code.
+/// Minidump headline uses the same `{process} - 0x{code} {name} ({module})`
+/// template as Application Error 1000, so both sources merge into one finding.
 fn dmp_headline(signal: &crate::model::Signal) -> Option<String> {
     let raw = signal.get("ExceptionCode")?;
     let code = crate::codes::parse_exception_code(raw)?;
     let (name, _) = crate::codes::decode_exception(code);
-    let module = signal
-        .get("FaultingModule")
-        .or_else(|| (!signal.provider.is_empty()).then_some(signal.provider.as_str()))
-        .unwrap_or("Minidump");
-    Some(format!("{module} - 0x{code:08X} {name}"))
+    let process = signal.get("AppName").unwrap_or("?");
+    let module = signal.get("FaultingModule").unwrap_or("?");
+    Some(format!("{process} - 0x{code:08X} {name} ({module})"))
 }
 
 /// Decimal code after an explicit BugcheckCode label; `=` and `:` are valid
