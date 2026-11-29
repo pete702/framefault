@@ -64,10 +64,16 @@ fn grants_read_or_execute(mask: u32) -> bool {
 
 /// True only when the DACL grants a specific AppContainer package usable access
 /// while ALL APPLICATION PACKAGES is not effectively granted. A deny ACE wins
-/// for ALL APPLICATION PACKAGES, mirroring Windows DACL evaluation.
+/// for both the specific SID and ALL APPLICATION PACKAGES, mirroring Windows
+/// DACL evaluation.
 fn missing_app_packages_from_aces(aces: &[ParsedAce]) -> bool {
-    let specific_allowed = aces.iter().any(|ace| {
-        ace.kind == AceKind::Allow && is_specific_appcontainer_sid(&ace.sid) && ace.mask != 0
+    let specific_allowed = aces.iter().any(|allow| {
+        allow.kind == AceKind::Allow
+            && is_specific_appcontainer_sid(&allow.sid)
+            && allow.mask != 0
+            && !aces.iter().any(|deny| {
+                deny.kind == AceKind::Deny && deny.sid.trim().eq_ignore_ascii_case(allow.sid.trim())
+            })
     });
     let all_packages_allowed = aces.iter().any(|ace| {
         ace.kind == AceKind::Allow
@@ -384,6 +390,20 @@ mod tests {
             READ_EXECUTE,
             "S-1-15-2-123"
         )]));
+    }
+
+    #[test]
+    fn deny_for_the_same_specific_sid_blocks_the_grant() {
+        assert!(!missing_app_packages_from_aces(&[
+            allow(READ_EXECUTE, "S-1-15-2-123"),
+            deny(READ_EXECUTE, "S-1-15-2-123"),
+        ]));
+
+        // A deny for a different package must not invalidate this grant.
+        assert!(missing_app_packages_from_aces(&[
+            allow(READ_EXECUTE, "S-1-15-2-123"),
+            deny(READ_EXECUTE, "S-1-15-2-456"),
+        ]));
     }
 
     #[test]

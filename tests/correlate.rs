@@ -1352,3 +1352,136 @@ fn kernel_triage_dump_produces_a_decoded_bsod_incident() {
         "a GPU-driver BSOD must carry GPU context"
     );
 }
+
+#[test]
+fn application_hang_1002_is_a_primary_anchor_with_a_readable_title() {
+    let ruleset = framefault::rules::load();
+    let now = Local::now();
+
+    let mut hang = Signal::new("eventlog", now);
+    hang.provider = "Application Hang".to_owned();
+    hang.event_id = Some(1002);
+    hang.fields
+        .insert("channel".to_owned(), "Application".to_owned());
+    hang.fields
+        .insert("AppName".to_owned(), "Game.exe".to_owned());
+    hang.fields
+        .insert("AppPath".to_owned(), r"C:\Games\Game\Game.exe".to_owned());
+    hang.fields
+        .insert("HangType".to_owned(), "Cross-thread".to_owned());
+    hang.detail =
+        "AppName=Game.exe\nAppPath=C:\\Games\\Game\\Game.exe\nHangType=Cross-thread\n".to_owned();
+
+    let rule = ruleset
+        .rules
+        .iter()
+        .find(|rule| rule.id == "application_hang_1002")
+        .expect("application_hang_1002 rule missing");
+    assert!(rule.matches(&hang), "Event 1002 rule did not match");
+    assert_eq!(
+        rule.verdict_for(&hang),
+        "Game.exe - Application Hang (Not Responding)"
+    );
+
+    let analysis = framefault::correlate::run(&[hang], &ruleset);
+    let Analysis::Results { incidents, .. } = &analysis else {
+        panic!("Application Hang must be a primary anchor, got {analysis:?}");
+    };
+    assert_eq!(incidents.len(), 1);
+    assert_eq!(
+        incidents[0].title,
+        "Game.exe - Application Hang (Not Responding)"
+    );
+    assert!(
+        incidents[0]
+            .findings
+            .iter()
+            .any(|finding| finding.verdict.contains("Application Hang")),
+        "hang finding missing: {:#?}",
+        incidents[0]
+    );
+}
+
+#[test]
+fn storage_153_is_a_storage_fault_without_gpu_context() {
+    let ruleset = framefault::rules::load();
+    let now = Local::now();
+
+    let mut disk = Signal::new("eventlog", now);
+    disk.provider = "stornvme".to_owned();
+    disk.event_id = Some(153);
+    disk.fields
+        .insert("channel".to_owned(), "System".to_owned());
+    disk.detail =
+        "The IO operation at logical block address 0x1 for Disk 0 was retried.".to_owned();
+
+    let analysis = framefault::correlate::run(&[disk], &ruleset);
+    let Analysis::Results { incidents, .. } = &analysis else {
+        panic!("storage 153 must be a fallback anchor, got {analysis:?}");
+    };
+    assert_eq!(incidents.len(), 1);
+    assert!(
+        incidents[0].title.contains("Storage I/O fault"),
+        "a storage 153 must not be titled as a BSOD: {}",
+        incidents[0].title
+    );
+
+    let findings = &incidents[0].findings;
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.verdict.contains("Storage I/O fault")),
+        "storage finding missing: {findings:#?}"
+    );
+    assert!(
+        !findings.iter().any(|finding| {
+            finding.verdict.contains("GPU driver timeout")
+                || finding.verdict.contains("TDR")
+                || finding.verdict.contains("nvlddmkm")
+        }),
+        "a storage 153 must not become a GPU timeout: {findings:#?}"
+    );
+    assert!(
+        !framefault::report::incident_has_gpu_context(&incidents[0]),
+        "storage fault must not carry GPU context"
+    );
+
+    let md = framefault::report::markdown_with_context(&analysis, &SystemContext::default());
+    assert!(
+        !md.contains("- MPO:") && !md.contains("- HAGS:"),
+        "storage fault pulled MPO/HAGS into the report: {md}"
+    );
+}
+
+#[test]
+fn nvlddmkm_event_14_is_a_high_gpu_fault() {
+    let ruleset = framefault::rules::load();
+    let now = Local::now();
+
+    let mut gpu = Signal::new("eventlog", now);
+    gpu.provider = "nvlddmkm".to_owned();
+    gpu.event_id = Some(14);
+    gpu.fields.insert("channel".to_owned(), "System".to_owned());
+    gpu.detail = "Error occurred on GPUID: 10de:1b06".to_owned();
+
+    let analysis = framefault::correlate::run(&[gpu], &ruleset);
+    let Analysis::Results { incidents, .. } = &analysis else {
+        panic!("nvlddmkm 14 must be a fallback anchor, got {analysis:?}");
+    };
+    assert_eq!(incidents.len(), 1);
+
+    let finding = incidents[0]
+        .findings
+        .iter()
+        .find(|finding| finding.verdict.contains("NVIDIA GPU driver error"))
+        .unwrap_or_else(|| panic!("GPU finding missing: {:#?}", incidents[0]));
+    assert_eq!(finding.confidence, "High");
+    assert!(
+        framefault::report::incident_has_gpu_context(&incidents[0]),
+        "nvlddmkm 14 must carry GPU context"
+    );
+
+    let md = framefault::report::markdown_with_context(&analysis, &SystemContext::default());
+    assert!(md.contains("- MPO:"), "{md}");
+    assert!(md.contains("- HAGS:"), "{md}");
+}

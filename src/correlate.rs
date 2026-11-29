@@ -6,8 +6,11 @@ use crate::model::{Analysis, Finding, Incident, Signal};
 use crate::rules::RuleSet;
 
 /// System events that are a crash on their own, even without a WER report or
-/// an Event 1000 next to them.
-const CRITICAL_IDS: &[u16] = &[1001, 41, 17, 18, 19, 153, 4101, 2004];
+/// an Event 1000 next to them. Storage/GPU-driver faults and unexpected
+/// shutdowns become fallback anchors instead of disappearing.
+const CRITICAL_IDS: &[u16] = &[
+    1001, 41, 17, 18, 19, 153, 4101, 2004, 13, 14, 7, 11, 51, 129, 6008,
+];
 
 fn group_anchors(anchors: Vec<&Signal>, window: i64) -> Vec<Vec<&Signal>> {
     let mut groups: Vec<Vec<&Signal>> = Vec::new();
@@ -122,7 +125,7 @@ pub fn run(signals: &[Signal], ruleset: &RuleSet) -> Analysis {
                 || s.source == "unity_log"
                 || s.source == "game_log"
                 || s.source == "dmp"
-                || (s.source == "eventlog" && s.event_id == Some(1000))
+                || (s.source == "eventlog" && matches!(s.event_id, Some(1000 | 1002)))
         })
         .collect();
     primary.sort_by_key(|s| s.t);
@@ -173,10 +176,18 @@ pub fn run(signals: &[Signal], ruleset: &RuleSet) -> Analysis {
         }
 
         let title = if is_fallback {
-            nearby
-                .iter()
-                .find_map(|signal| crate::rules::bugcheck_headline(signal))
-                .or_else(|| findings.first().map(|f| f.verdict.clone()))
+            // The highest-scoring finding already carries the decoded bugcheck
+            // verdict when one exists. Prefer it over re-parsing arbitrary
+            // detail text, which may contain an unrelated `0x...` address
+            // (storage errors, for example).
+            findings
+                .first()
+                .map(|finding| finding.verdict.clone())
+                .or_else(|| {
+                    nearby
+                        .iter()
+                        .find_map(|signal| crate::rules::bugcheck_headline(signal))
+                })
                 .or_else(|| {
                     nearby
                         .iter()

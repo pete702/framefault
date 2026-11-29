@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.3.1]
+
+### Highlights & UI
+- **Hangs and hardware faults.** Application Hang (Event 1002) is now a primary crash anchor with a readable title (`Game.exe - Application Hang (Not Responding)`), while NVIDIA `nvlddmkm` events 13/14, storage/controller events 7/11/51/129/153 and unexpected shutdown 6008 become fallback anchors instead of disappearing.
+- Storage I/O findings stay out of GPU context: only NVIDIA GPU errors add MPO/HAGS/TDR advice, so a retried NVMe/disk operation is never mistaken for a GPU timeout.
+
+### Accuracy & Parsers
+- Event Log queries now include 1002, 13, 14, 7, 11, 51, 129 and 6008; named `Data` fields from Application Hang (`AppName`/`AppPath`/`HangType`) are kept for correlation.
+- AppContainer ACL diagnosis now treats a Deny ACE for the same specific `S-1-15-2-<n>` SID as blocking that grant, matching Windows DACL precedence.
+
+### Build & CI
+- Version 0.3.1, part 1 of 2: hang/storage/GPU event coverage and the remaining ACL audit fix.
+
 ## [0.3.0]
 
 ### Highlights & UI

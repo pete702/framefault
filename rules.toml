@@ -44,6 +44,18 @@ next_steps = ["Check the Intel driver", "Disable MPO", "Check power and temperat
 link = "https://learn.microsoft.com/en-us/answers/questions/2319492/surface-laptop-3-event-4101-display-driver-igfxn-s"
 
 [[rules]]
+id = "nvidia_gpu_err_13_14"
+source = "eventlog"
+channel = "System"
+provider = "nvlddmkm"
+event_id_any = [13, 14]
+weight = 35
+verdict = "NVIDIA GPU driver error (nvlddmkm Event 13/14) - driver or hardware fault"
+confidence = "High"
+next_steps = ["Reinstall or roll back the NVIDIA driver with a clean install", "Remove GPU overclock/undervolt and check temperatures", "Check PSU/PCIe power cables and reseat the GPU"]
+link = "https://learn.microsoft.com/en-us/windows-hardware/drivers/display/timeout-detection-and-recovery"
+
+[[rules]]
 id = "display_4101"
 source = "eventlog"
 channel = "System"
@@ -95,6 +107,18 @@ next_steps = ["Check temperatures and PSU under load", "Look for WHEA 17/18/19 a
 link = "https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/event-id-41-restart"
 
 [[rules]]
+id = "unexpected_shutdown_6008"
+source = "eventlog"
+channel = "System"
+provider = "EventLog"
+event_id = 6008
+weight = 10
+verdict = "Windows did not shut down cleanly (unexpected shutdown, Event 6008)"
+confidence = "Medium"
+next_steps = ["Check for Kernel-Power 41 or BugCheck 1001 at the same time", "Check PSU and temperatures under load", "Disable automatic restart on BSOD to capture a stop code"]
+link = "https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/event-id-41-restart"
+
+[[rules]]
 id = "bugcheck_1001"
 source = "eventlog"
 channel = "System"
@@ -114,6 +138,18 @@ event_id = 1000
 weight = 10
 verdict = "Application crash recorded (Event 1000)"
 confidence = "Info"
+link = "https://learn.microsoft.com/en-us/windows/win32/wer/windows-error-reporting"
+
+[[rules]]
+id = "application_hang_1002"
+source = "eventlog"
+channel = "Application"
+provider = "Application Hang"
+event_id = 1002
+weight = 15
+verdict = "Application stopped responding (Application Hang)"
+confidence = "Medium"
+next_steps = ["Check the app's own log for the last operation before it hung", "Look for a deadlock in a plugin or overlay, or a blocked file/network call", "Reproduce with overlays disabled and update the app"]
 link = "https://learn.microsoft.com/en-us/windows/win32/wer/windows-error-reporting"
 
 # ---------------------------------------------------------------------------
@@ -224,6 +260,18 @@ link = "https://learn.microsoft.com/en-us/windows/security/identity-protection/a
 # ---------------------------------------------------------------------------
 # Hardware
 # ---------------------------------------------------------------------------
+
+[[rules]]
+id = "storage_io_fault"
+source = "eventlog"
+channel = "System"
+provider_any = ["disk", "stornvme", "storahci", "iaStorAC", "iaStorV", "nvme"]
+event_id_any = [7, 11, 51, 129, 153]
+weight = 35
+verdict = "Storage I/O fault (disk/NVMe/controller) - check the drive, not the app"
+confidence = "High"
+next_steps = ["Check the SSD/NVMe SMART health and temperature", "Reseat the drive and SATA/power cables, then try another port or cable", "Update the storage controller/NVMe firmware and chipset driver", "Back up important data now if the errors repeat"]
+link = "https://learn.microsoft.com/en-us/windows-hardware/drivers/storage/storport-driver"
 
 [[rules]]
 id = "whea_hardware"

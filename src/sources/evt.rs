@@ -3,7 +3,9 @@ use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 use crate::model::Signal;
 
 const IDS: &str = "EventID=153 or EventID=4101 or EventID=2004 or EventID=1000 \
-                   or EventID=1001 or EventID=41 or EventID=17 or EventID=18 or EventID=19";
+                   or EventID=1001 or EventID=1002 or EventID=41 or EventID=17 or EventID=18 \
+                   or EventID=19 or EventID=13 or EventID=14 or EventID=7 or EventID=11 \
+                   or EventID=51 or EventID=129 or EventID=6008";
 
 /// Shortens detail at a word boundary, so Raw Proof and reports never end
 /// with half tokens like `F…` or `0…`.
@@ -656,5 +658,35 @@ mod tests {
         assert!(!signal.fields.contains_key("PackageFullName"));
         assert!(signal.detail.contains("FaultingApplicationName=Game.exe"));
         assert_eq!(signal.get("ExceptionCode"), Some("e06d7363"));
+    }
+
+    #[test]
+    fn application_hang_1002_fields_are_kept_for_the_correlator() {
+        let xml = r#"<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+<System>
+<Provider Name="Application Hang" />
+<EventID>1002</EventID>
+<TimeCreated SystemTime="2026-11-20T10:11:12.0000000Z" />
+</System>
+<EventData>
+<Data Name="AppName">Game.exe</Data>
+<Data Name="AppPath">C:\Games\Game\Game.exe</Data>
+<Data Name="HangType">Cross-thread</Data>
+</EventData>
+</Event>"#;
+
+        let signals = parse_xml(xml, "Application");
+        assert_eq!(signals.len(), 1);
+        let signal = &signals[0];
+        assert_eq!(signal.provider, "Application Hang");
+        assert_eq!(signal.event_id, Some(1002));
+        assert_eq!(signal.get("AppName"), Some("Game.exe"));
+        assert_eq!(signal.get("AppPath"), Some(r"C:\Games\Game\Game.exe"));
+        assert_eq!(signal.get("HangType"), Some("Cross-thread"));
+        assert!(
+            signal.detail.contains("AppPath=C:\\Games\\Game\\Game.exe"),
+            "detail: {}",
+            signal.detail
+        );
     }
 }

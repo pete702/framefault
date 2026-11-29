@@ -128,7 +128,7 @@ impl Rule {
     }
 
     pub fn verdict_for(&self, signal: &crate::model::Signal) -> String {
-        if self.id == "application_error_1000" {
+        if self.id == "application_error_1000" || self.id == "application_hang_1002" {
             return headline(signal).unwrap_or_else(|| self.verdict.clone());
         }
         if self.id == "dmp_crash" {
@@ -169,6 +169,14 @@ pub fn headline(signal: &crate::model::Signal) -> Option<String> {
             return bugcheck_headline(signal);
         }
         return dmp_headline(signal);
+    }
+    if signal.event_id == Some(1002) {
+        let app = signal
+            .get("AppName")
+            .or_else(|| signal.get("FaultingApplicationName"))
+            .map(str::trim)
+            .filter(|app| !app.is_empty())?;
+        return Some(format!("{app} - Application Hang (Not Responding)"));
     }
     let app = signal
         .get("FaultingApplicationName")
