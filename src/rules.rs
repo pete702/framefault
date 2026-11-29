@@ -224,6 +224,13 @@ impl CrashIdentity {
     pub fn has_informative_module(&self) -> bool {
         self.module.as_deref().is_some_and(is_informative_module)
     }
+
+    /// The same process/code/module headline as a normal crash finding.
+    pub fn headline(&self) -> String {
+        let module = self.module.as_deref().unwrap_or("?");
+        let (name, _) = crate::codes::decode_exception(self.code);
+        format!("{} - 0x{:08X} {name} ({module})", self.process, self.code)
+    }
 }
 
 fn is_informative_module(module: &str) -> bool {

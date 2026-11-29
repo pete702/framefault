@@ -1234,11 +1234,16 @@ fn dmp_and_event_1000_merge_when_the_event_module_is_unknown() {
     event.detail = "Faulting application name: Game.exe".to_owned();
 
     let ruleset = framefault::rules::load();
-    let analysis = framefault::correlate::run(&[dump, event], &ruleset);
+    let analysis = framefault::correlate::run(&[event, dump], &ruleset);
     let Analysis::Results { incidents, .. } = &analysis else {
         panic!("expected incidents, got {analysis:?}");
     };
     assert_eq!(incidents.len(), 1, "dmp + Event 1000 must be one incident");
+    assert!(
+        incidents[0].title.contains("(Game.dll)"),
+        "the incident title must use the informative dmp module: {}",
+        incidents[0].title
+    );
     let finding = incidents[0]
         .findings
         .iter()

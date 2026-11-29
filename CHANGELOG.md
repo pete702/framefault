@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.2.2]
+
+### Highlights & UI
+- **AppContainer ACL diagnosis.** For `STATUS_BREAKPOINT` (`0x80000003`) crashes with an `AppPath`/`ModulePath`, FrameFault now reads the install folder DACL read-only and warns when it grants a specific `S-1-15-2-*` AppContainer SID but not `S-1-15-2-1` (ALL APPLICATION PACKAGES). This is the Chromium/Electron sandbox-access condition and needs no admin rights to detect.
+- A new `AppContainer ACL missing` rule explains the fix with an `icacls` command that restores read/execute access for sandboxed subprocesses instead of disabling security.
+
+### Accuracy & Parsers
+- A dmp + Application Error 1000 incident now uses the dmp module in the visible card title even when Event 1000 reports `unknown` or a different module.
+- `STATUS_BREAKPOINT` advice now points at the AppContainer ACL check.
+
+### Build & CI
+- Version 0.2.2. Added the Windows Security/Authorization/Memory features and refreshed the universal package description.
+
 ## [0.2.1]
 
 ### Highlights & UI

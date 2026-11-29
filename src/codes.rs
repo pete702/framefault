@@ -145,7 +145,7 @@ const EXCEPTIONS: &[(u32, &str, &str)] = &[
     (0xC000_0005, "ACCESS_VIOLATION", "Invalid memory access: mod, overlay, driver or corrupted install."),
     (0xC000_0409, "STACK_BUFFER_OVERRUN", "Stack corruption: usually a native plugin/mod or VC++ runtime."),
     (0xE06D_7363, "CPP_EH_EXCEPTION", "Unhandled C++ exception — usually an application/plugin bug or corrupt/missing Visual C++ Redistributable."),
-    (0x8000_0003, "STATUS_BREAKPOINT", "Breakpoint/assert inside the app: often an internal error or memory pressure in Chromium/Electron apps; also debug builds and launchers."),
+    (0x8000_0003, "STATUS_BREAKPOINT", "Breakpoint/assert inside the app: often an internal error or memory pressure in Chromium/Electron apps; also debug builds and launchers. If it repeats after an install, check the app folder ACL for ALL APPLICATION PACKAGES (S-1-15-2-1)."),
     (0xC000_00FD, "STACK_OVERFLOW", "Guard page could not be created: recursion or deep call chain."),
     (0x887A_0005, "DXGI_ERROR_DEVICE_REMOVED", "GPU device removed: driver timeout, TDR, or VRAM exhaustion."),
     (0x887A_0006, "DXGI_ERROR_DEVICE_HUNG", "GPU stopped responding (0x887A0006): check driver, OC and overlays."),

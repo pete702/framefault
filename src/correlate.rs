@@ -80,6 +80,31 @@ fn take_group<'a>(
     Some((nearby, newest))
 }
 
+/// When a dump and Application Error 1000 belong to one crash, prefer the
+/// informative dump headline (or the first known module) so an Event 1000
+/// `unknown` module cannot become the visible card title.
+fn merged_dmp_title(signals: &[&Signal]) -> Option<String> {
+    if !signals
+        .iter()
+        .any(|signal| signal.source == "eventlog" && signal.event_id == Some(1000))
+    {
+        return None;
+    }
+    signals
+        .iter()
+        .copied()
+        .filter(|signal| {
+            signal.source == "dmp" || (signal.source == "eventlog" && signal.event_id == Some(1000))
+        })
+        .filter_map(|signal| {
+            let identity = crate::rules::crash_identity(signal)?;
+            let rank = (identity.has_informative_module(), signal.source == "dmp");
+            Some((rank, identity.headline()))
+        })
+        .max_by_key(|(rank, _)| *rank)
+        .map(|(_, headline)| headline)
+}
+
 /// Groups signals into incidents. Primary anchors (WER, UE/Unity/game logs,
 /// user-mode minidumps, Event 1000) are preferred; critical system events that
 /// did not fall into any primary window become fallback anchors instead of
@@ -160,11 +185,12 @@ pub fn run(signals: &[Signal], ruleset: &RuleSet) -> Analysis {
                 })
                 .unwrap_or_else(|| "Crash incident".to_owned())
         } else {
-            nearby
-                .iter()
-                .find_map(|signal| {
-                    crate::rules::headline(signal)
-                        .or_else(|| crate::rules::bugcheck_headline(signal))
+            merged_dmp_title(&nearby)
+                .or_else(|| {
+                    nearby.iter().find_map(|signal| {
+                        crate::rules::headline(signal)
+                            .or_else(|| crate::rules::bugcheck_headline(signal))
+                    })
                 })
                 .or_else(|| {
                     nearby

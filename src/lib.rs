@@ -29,6 +29,11 @@ pub fn analyze_with_context(root: &Path, ctx: &SystemContext) -> Analysis {
     signals.extend(sources::ue::scan(root));
     signals.extend(sources::gamelog::scan(root));
     signals.extend(sources::dmp::scan(root));
+    // A 0x80000003 crash can be caused by a Chromium/Electron install folder
+    // whose DACL lacks ALL APPLICATION PACKAGES while granting another
+    // AppContainer SID. This is a read-only DACL check, never an admin action.
+    let acl_signals = sources::acl::crash_acl_signals(&signals);
+    signals.extend(acl_signals);
 
     #[cfg(feature = "evtx")]
     if root.is_file()

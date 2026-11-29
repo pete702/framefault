@@ -1,6 +1,6 @@
 [package]
 name = "framefault"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 description = "Read-only, no-admin Windows app, GPU, BSOD, game and user-mode dump crash diagnostics."
 license = "MIT"
@@ -15,6 +15,9 @@ windows = { version = "0.62", features = [
   "Win32_System_SystemInformation",
   "Win32_Storage_FileSystem",
   "Win32_Graphics_Dxgi",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_System_Memory",
 ] }
 serde = { version = "1", features = ["derive"] }
 toml = "1"

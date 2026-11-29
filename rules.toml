@@ -189,6 +189,19 @@ confidence = "Info"
 next_steps = ["Export a user-mode .dmp from the app or game, or use WER/Event Log evidence", "Kernel dumps need admin-only tooling and are intentionally out of scope"]
 
 # ---------------------------------------------------------------------------
+# AppContainer / Chromium-Electron install-directory ACL.
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "appcontainer_acl_missing"
+source = "acl"
+weight = 40
+confidence = "High"
+verdict = "Chromium/Electron sandbox blocked by folder ACL (missing S-1-15-2-1)"
+next_steps = ["Run in PowerShell: icacls \"<AppInstallDir>\" /grant \"*S-1-15-2-1:(OI)(CI)(RX)\" (replace with the AppPath folder shown in Raw Proof).", "This restores read/execute access for sandboxed Chromium/Electron subprocesses without disabling security."]
+link = "https://learn.microsoft.com/en-us/windows/security/identity-protection/access-control/security-identifiers"
+
+# ---------------------------------------------------------------------------
 # Hardware
 # ---------------------------------------------------------------------------
 
