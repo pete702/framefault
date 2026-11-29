@@ -4,6 +4,7 @@
 
 ### Highlights & UI
 - **Context-aware advisor.** GPU/display/OOM findings now respect the live machine: disabled MPO/HAGS advice is removed or replaced, `TdrLevel=0`, long uptime and low disk space add targeted next steps, Intel 13th/14th Gen Raptor Lake signatures and DLSS Frame Generation + HAGS combinations get expert guidance.
+- **Crash Card image.** **Copy Card Image** renders a local 760×460 verdict card (icon, confidence badge, redacted evidence and next steps, hardware line) and puts the RGBA image on the clipboard. No network or upload is involved.
 - **External rules.** Portable builds can load optional `rules.toml` and `rules.d/*.toml` next to the executable. Malformed files or unsupported versions are ignored with a visible warning; matching IDs override built-ins and new IDs extend them. Only `http://`/`https://` reference links are kept or opened.
 
 ### Accuracy & Parsers

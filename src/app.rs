@@ -234,6 +234,7 @@ pub struct App {
     status: String,
     logo: Option<TextureHandle>,
     copied: bool,
+    card_copied: bool,
     scanning: bool,
     /// A day/Rescan click during a scan is replayed instead of dropped.
     rescan_queued: bool,
@@ -316,6 +317,7 @@ impl App {
             status: "Drop a crash folder, .wer, .xml, .log or user-mode .dmp to begin.".to_owned(),
             logo: Some(logo),
             copied: false,
+            card_copied: false,
             scanning: false,
             rescan_queued: false,
             receiver: None,
@@ -366,6 +368,7 @@ impl App {
         self.scanning = true;
         self.status = "Scanning...".to_owned();
         self.copied = false;
+        self.card_copied = false;
 
         std::thread::spawn(move || {
             let ctx = crate::context();
@@ -485,6 +488,7 @@ impl App {
         self.analysis = analysis;
         self.selected = 0;
         self.copied = false;
+        self.card_copied = false;
         self.scanning = false;
         self.cache_dirty = true;
         self.status = format!("Scanned {}", Local::now().format("%H:%M:%S"));
@@ -646,6 +650,7 @@ impl App {
                     self.days = days;
                     self.selected = 0;
                     self.copied = false;
+                    self.card_copied = false;
                     self.cache_dirty = true;
                 }
             }
@@ -709,6 +714,7 @@ impl App {
                     self.filter = filter;
                     self.selected = 0;
                     self.copied = false;
+                    self.card_copied = false;
                     self.cache_dirty = true;
                 }
             }
@@ -723,6 +729,7 @@ impl App {
         if self.search_query != previous_query {
             self.selected = 0;
             self.copied = false;
+            self.card_copied = false;
             self.cache_dirty = true;
         }
         ui.separator();
@@ -740,6 +747,7 @@ impl App {
                     self.hidden_apps.clear();
                     self.selected = 0;
                     self.copied = false;
+                    self.card_copied = false;
                     self.cache_dirty = true;
                 }
             });
@@ -784,6 +792,7 @@ impl App {
             }
             if self.selected != was_selected {
                 self.copied = false;
+                self.card_copied = false;
             }
         }
     }
@@ -845,6 +854,7 @@ impl App {
                 }
                 self.selected = 0;
                 self.copied = false;
+                self.card_copied = false;
                 self.cache_dirty = true;
             }
         });
@@ -913,7 +923,13 @@ impl App {
         }
 
         ui.add_space(16.0);
-        if ui.button("Copy Clean Report").clicked() {
+        let mut copy_report_clicked = false;
+        let mut copy_card_clicked = false;
+        ui.horizontal(|ui| {
+            copy_report_clicked = ui.button("Copy Clean Report").clicked();
+            copy_card_clicked = ui.button("Copy Card Image").clicked();
+        });
+        if copy_report_clicked {
             // One report = System Context + the currently selected incident,
             // never all incidents from the scan.
             let note = match &self.analysis {
@@ -924,9 +940,39 @@ impl App {
             ui.ctx().copy_text(md);
             self.copied = true;
         }
+        if copy_card_clicked {
+            let result = (|| -> Result<(), String> {
+                let card = crate::card::render_crash_card(&self.ctx, incident)?;
+                let mut clipboard = arboard::Clipboard::new().map_err(|error| error.to_string())?;
+                clipboard
+                    .set_image(arboard::ImageData {
+                        width: card.width,
+                        height: card.height,
+                        bytes: std::borrow::Cow::Owned(card.rgba),
+                    })
+                    .map_err(|error| error.to_string())
+            })();
+            match result {
+                Ok(()) => {
+                    self.card_copied = true;
+                    self.status = "Card image copied - PII redacted".to_owned();
+                }
+                Err(error) => {
+                    self.card_copied = false;
+                    self.status = format!("Card image failed: {error}");
+                }
+            }
+        }
         if self.copied {
             ui.label(
                 RichText::new("Copied - personal identifiers destroyed, not blurred.")
+                    .small()
+                    .weak(),
+            );
+        }
+        if self.card_copied {
+            ui.label(
+                RichText::new("Card image copied - PII redacted")
                     .small()
                     .weak(),
             );
@@ -1111,6 +1157,7 @@ mod tests {
             status: String::new(),
             logo: None,
             copied: false,
+            card_copied: false,
             scanning: false,
             rescan_queued: false,
             receiver: None,
