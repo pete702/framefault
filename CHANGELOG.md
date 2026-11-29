@@ -12,6 +12,7 @@
 ### Accuracy & Parsers
 - Kernel Triage dumps (`DumpType 4`) are decoded without admin APIs by reading the `DUMP_HEADER64` and triage headers directly; Full/Kernel/Bitmap types go through `kdmp-parser`. Unknown types and 32-bit `PAGEDUMP` files stay honest "unsupported" signals.
 - New `kernel_dmp_bsod` rule decodes the stop code, names the faulting `.sys` in the headline, adds the decoded hint as a next step, and marks `nvlddmkm.sys` / `amdkmdag.sys` / `dxgkrnl.sys` BSODs as GPU context so MPO/HAGS/TDR advice appears.
+- AppContainer ACL diagnosis now evaluates each ACE's type and access mask: a deny ACE for `S-1-15-2-1` overrides allows, and write-only/zero-mask entries are not mistaken for read/execute access.
 - External rule files are merged in stable alphabetical order without panics on invalid TOML.
 
 ### Build & CI

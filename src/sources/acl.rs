@@ -11,7 +11,76 @@ use std::path::{Path, PathBuf};
 use crate::model::Signal;
 
 const ALL_APPLICATION_PACKAGES: &str = "S-1-15-2-1";
-const APP_CONTAINER_PREFIX: &str = "S-1-15-2-";
+/// Lower-case form used to recognise `S-1-15-2-<n>` case-insensitively.
+const APP_CONTAINER_PREFIX: &str = "s-1-15-2-";
+
+// ACCESS_MASK bits that matter for loading an app from the install folder.
+const FILE_READ_DATA: u32 = 0x0000_0001;
+const FILE_EXECUTE: u32 = 0x0000_0020;
+const GENERIC_READ: u32 = 0x8000_0000;
+const GENERIC_EXECUTE: u32 = 0x2000_0000;
+const GENERIC_ALL: u32 = 0x1000_0000;
+
+// ACE types that carry an allow/deny decision and an SID.
+const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+const ACCESS_DENIED_ACE_TYPE: u8 = 1;
+const ACCESS_ALLOWED_OBJECT_ACE_TYPE: u8 = 5;
+const ACCESS_DENIED_OBJECT_ACE_TYPE: u8 = 6;
+const ACCESS_ALLOWED_CALLBACK_ACE_TYPE: u8 = 9;
+const ACCESS_DENIED_CALLBACK_ACE_TYPE: u8 = 10;
+const ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE: u8 = 11;
+const ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE: u8 = 12;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AceKind {
+    Allow,
+    Deny,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ParsedAce {
+    kind: AceKind,
+    mask: u32,
+    /// Textual SID, upper-cased on Windows and normalised by comparison helpers.
+    sid: String,
+}
+
+fn is_all_application_packages(sid: &str) -> bool {
+    sid.trim().eq_ignore_ascii_case(ALL_APPLICATION_PACKAGES)
+}
+
+/// Any `S-1-15-2-<n>` except `S-1-15-2-1` itself.
+fn is_specific_appcontainer_sid(sid: &str) -> bool {
+    let lower = sid.trim().to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix(APP_CONTAINER_PREFIX) else {
+        return false;
+    };
+    !rest.is_empty() && rest != "1" && rest.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn grants_read_or_execute(mask: u32) -> bool {
+    mask & (FILE_READ_DATA | FILE_EXECUTE | GENERIC_READ | GENERIC_EXECUTE | GENERIC_ALL) != 0
+}
+
+/// True only when the DACL grants a specific AppContainer package usable access
+/// while ALL APPLICATION PACKAGES is not effectively granted. A deny ACE wins
+/// for ALL APPLICATION PACKAGES, mirroring Windows DACL evaluation.
+fn missing_app_packages_from_aces(aces: &[ParsedAce]) -> bool {
+    let specific_allowed = aces.iter().any(|ace| {
+        ace.kind == AceKind::Allow && is_specific_appcontainer_sid(&ace.sid) && ace.mask != 0
+    });
+    let all_packages_allowed = aces.iter().any(|ace| {
+        ace.kind == AceKind::Allow
+            && is_all_application_packages(&ace.sid)
+            && grants_read_or_execute(ace.mask)
+    });
+    let all_packages_denied = aces
+        .iter()
+        .any(|ace| ace.kind == AceKind::Deny && is_all_application_packages(&ace.sid));
+    let all_packages_effectively_allowed = all_packages_allowed && !all_packages_denied;
+
+    specific_allowed && !all_packages_effectively_allowed
+}
 
 /// First AppPath/ModulePath whose parent is not a Windows system directory.
 fn app_dir_for_signal(signal: &Signal) -> Option<PathBuf> {
@@ -32,26 +101,6 @@ fn app_dir_for_signal(signal: &Signal) -> Option<PathBuf> {
         return Some(dir.to_path_buf());
     }
     None
-}
-
-/// True only when the DACL has some specific AppContainer SID but not
-/// ALL APPLICATION PACKAGES. Normal user/group DACLs never trigger this.
-fn missing_app_packages_from_sids<I, S>(sids: I) -> bool
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<str>,
-{
-    let mut specific = false;
-    let mut all_packages = false;
-    for sid in sids {
-        let sid = sid.as_ref().trim().to_ascii_uppercase();
-        if sid == ALL_APPLICATION_PACKAGES {
-            all_packages = true;
-        } else if sid.starts_with(APP_CONTAINER_PREFIX) {
-            specific = true;
-        }
-    }
-    specific && !all_packages
 }
 
 fn is_system_dir(dir: &Path) -> bool {
@@ -146,7 +195,7 @@ pub fn check_missing_app_packages_acl(dir: &Path) -> bool {
     let mut present: BOOL = BOOL(0);
     let mut defaulted: BOOL = BOOL(0);
     let mut dacl: *mut ACL = std::ptr::null_mut();
-    let sids = unsafe {
+    let aces = unsafe {
         if GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted).is_err()
             || !present.as_bool()
             || dacl.is_null()
@@ -172,17 +221,13 @@ pub fn check_missing_app_packages_acl(dir: &Path) -> bool {
                         ok = false;
                         break;
                     }
-                    let Some(sid) = sid_from_ace(ace) else {
+                    let Some(parsed) = parse_ace(ace) else {
                         // Unknown ACE type or malformed SID: never claim a
                         // positive ACL diagnosis from an incomplete walk.
                         ok = false;
                         break;
                     };
-                    let Some(text) = sid_to_string(sid) else {
-                        ok = false;
-                        break;
-                    };
-                    found.push(text);
+                    found.push(parsed);
                 }
                 ok.then_some(found)
             }
@@ -192,13 +237,14 @@ pub fn check_missing_app_packages_acl(dir: &Path) -> bool {
     unsafe {
         let _ = LocalFree(Some(HLOCAL(descriptor.0)));
     }
-    sids.is_some_and(missing_app_packages_from_sids)
+    aces.is_some_and(|aces| missing_app_packages_from_aces(&aces))
 }
 
-/// Extract the SID from an ACE. Simple and callback ACEs keep the SID at
-/// offset 8; object ACEs add an optional GUID pair after the flags.
+/// Parse an ACE into its allow/deny decision, access mask and SID. Simple and
+/// callback ACEs keep the SID at offset 8; object ACEs add an optional GUID
+/// pair after the flags. Unknown or malformed ACEs are rejected.
 #[cfg(windows)]
-unsafe fn sid_from_ace(ace: *mut core::ffi::c_void) -> Option<windows::Win32::Security::PSID> {
+unsafe fn parse_ace(ace: *mut core::ffi::c_void) -> Option<ParsedAce> {
     use windows::Win32::Security::{ACE_HEADER, PSID};
 
     if ace.is_null() {
@@ -209,30 +255,49 @@ unsafe fn sid_from_ace(ace: *mut core::ffi::c_void) -> Option<windows::Win32::Se
         return None;
     }
     let base = ace as *const u8;
-    let offset = match header.AceType {
-        // ACCESS_ALLOWED/DENIED/AUDIT/ALARM and simple callback ACEs.
-        0..=3 | 9 | 10 | 13 | 15 => 8usize,
-        // Object and callback-object ACEs: header + mask + flags + optional GUIDs.
-        5..=8 | 11 | 12 | 14 | 16 => {
-            if header.AceSize < 12 {
-                return None;
-            }
-            let flags = *(base.add(8) as *const u32);
-            let mut offset = 12usize;
-            if flags & 1 != 0 {
-                offset += 16;
-            }
-            if flags & 2 != 0 {
-                offset += 16;
-            }
-            offset
+    let (kind, sid_offset) = match header.AceType {
+        ACCESS_ALLOWED_ACE_TYPE => (AceKind::Allow, 8usize),
+        ACCESS_DENIED_ACE_TYPE => (AceKind::Deny, 8usize),
+        ACCESS_ALLOWED_CALLBACK_ACE_TYPE => (AceKind::Allow, 8usize),
+        ACCESS_DENIED_CALLBACK_ACE_TYPE => (AceKind::Deny, 8usize),
+        ACCESS_ALLOWED_OBJECT_ACE_TYPE => {
+            (AceKind::Allow, object_ace_sid_offset(base, header.AceSize)?)
+        }
+        ACCESS_DENIED_OBJECT_ACE_TYPE => {
+            (AceKind::Deny, object_ace_sid_offset(base, header.AceSize)?)
+        }
+        ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE => {
+            (AceKind::Allow, object_ace_sid_offset(base, header.AceSize)?)
+        }
+        ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE => {
+            (AceKind::Deny, object_ace_sid_offset(base, header.AceSize)?)
         }
         _ => return None,
     };
-    if offset + 8 > header.AceSize as usize {
+    let mask = *(base.add(4) as *const u32);
+    if sid_offset + 8 > header.AceSize as usize {
         return None;
     }
-    Some(PSID(base.add(offset) as *mut core::ffi::c_void))
+    let sid = sid_to_string(PSID(base.add(sid_offset) as *mut core::ffi::c_void))?;
+    Some(ParsedAce { kind, mask, sid })
+}
+
+/// Object ACEs store an optional object-type GUID and inherited-object-type
+/// GUID after the flags.
+#[cfg(windows)]
+unsafe fn object_ace_sid_offset(base: *const u8, ace_size: u16) -> Option<usize> {
+    if ace_size < 12 {
+        return None;
+    }
+    let flags = *(base.add(8) as *const u32);
+    let mut offset = 12usize;
+    if flags & 1 != 0 {
+        offset += 16;
+    }
+    if flags & 2 != 0 {
+        offset += 16;
+    }
+    Some(offset)
 }
 
 #[cfg(windows)]
@@ -259,32 +324,92 @@ pub fn check_missing_app_packages_acl(_dir: &Path) -> bool {
 mod tests {
     use super::*;
 
+    const READ_EXECUTE: u32 = 0x0000_0001 | 0x0000_0020;
+    const WRITE_ONLY: u32 = 0x0000_0002;
+    const GENERIC_READ_ONLY: u32 = 0x8000_0000;
+
+    fn allow(mask: u32, sid: &str) -> ParsedAce {
+        ParsedAce {
+            kind: AceKind::Allow,
+            mask,
+            sid: sid.to_owned(),
+        }
+    }
+
+    fn deny(mask: u32, sid: &str) -> ParsedAce {
+        ParsedAce {
+            kind: AceKind::Deny,
+            mask,
+            sid: sid.to_owned(),
+        }
+    }
+
     #[test]
     fn specific_appcontainer_without_all_packages_triggers() {
-        assert!(missing_app_packages_from_sids(["S-1-15-2-123"]));
-        assert!(missing_app_packages_from_sids([
-            "S-1-5-32-544",
-            "s-1-15-2-123"
+        assert!(missing_app_packages_from_aces(&[allow(
+            READ_EXECUTE,
+            "S-1-15-2-123"
+        )]));
+        assert!(missing_app_packages_from_aces(&[
+            allow(READ_EXECUTE, "S-1-5-32-544"),
+            allow(READ_EXECUTE, "s-1-15-2-123"),
         ]));
     }
 
     #[test]
     fn all_application_packages_disables_the_warning() {
-        assert!(!missing_app_packages_from_sids(["S-1-15-2-1"]));
-        assert!(!missing_app_packages_from_sids([
-            "S-1-15-2-123",
+        assert!(!missing_app_packages_from_aces(&[allow(
+            READ_EXECUTE,
             "S-1-15-2-1"
+        )]));
+        assert!(!missing_app_packages_from_aces(&[
+            allow(READ_EXECUTE, "S-1-15-2-123"),
+            allow(GENERIC_READ_ONLY, "S-1-15-2-1"),
         ]));
     }
 
     #[test]
     fn ordinary_acl_without_appcontainer_sids_is_ignored() {
-        assert!(!missing_app_packages_from_sids([
-            "S-1-5-18",
-            "S-1-5-32-544",
-            "S-1-5-11"
+        assert!(!missing_app_packages_from_aces(&[
+            allow(READ_EXECUTE, "S-1-5-18"),
+            allow(READ_EXECUTE, "S-1-5-32-544"),
+            allow(READ_EXECUTE, "S-1-5-11"),
         ]));
-        assert!(!missing_app_packages_from_sids(std::iter::empty::<&str>()));
+        assert!(!missing_app_packages_from_aces(&[]));
+    }
+
+    #[test]
+    fn deny_for_a_specific_appcontainer_sid_is_not_a_grant() {
+        assert!(!missing_app_packages_from_aces(&[deny(
+            READ_EXECUTE,
+            "S-1-15-2-123"
+        )]));
+    }
+
+    #[test]
+    fn deny_for_all_application_packages_overrides_an_allow() {
+        assert!(missing_app_packages_from_aces(&[
+            allow(READ_EXECUTE, "S-1-15-2-123"),
+            allow(READ_EXECUTE, "S-1-15-2-1"),
+            deny(READ_EXECUTE, "S-1-15-2-1"),
+        ]));
+    }
+
+    #[test]
+    fn all_application_packages_needs_read_or_execute() {
+        // WRITE-only or zero access does not let the sandbox load the app.
+        assert!(missing_app_packages_from_aces(&[
+            allow(READ_EXECUTE, "S-1-15-2-123"),
+            allow(WRITE_ONLY, "S-1-15-2-1"),
+        ]));
+        assert!(missing_app_packages_from_aces(&[
+            allow(READ_EXECUTE, "S-1-15-2-123"),
+            allow(0, "S-1-15-2-1"),
+        ]));
+        assert!(!missing_app_packages_from_aces(&[
+            allow(READ_EXECUTE, "S-1-15-2-123"),
+            allow(READ_EXECUTE, "S-1-15-2-1"),
+        ]));
     }
 
     #[test]
@@ -340,6 +465,37 @@ mod tests {
             AceSize: 8,
         };
         let ace = &header as *const _ as *mut core::ffi::c_void;
-        assert!(unsafe { sid_from_ace(ace) }.is_none());
+        assert!(unsafe { parse_ace(ace) }.is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn parse_ace_reads_kind_mask_and_sid() {
+        // Minimal ACE for S-1-5-18: header (4) + mask (4) + SID (12).
+        fn ace_bytes(ace_type: u8, mask: u32) -> (Vec<u8>, *mut core::ffi::c_void) {
+            let sid = [1u8, 1, 0, 0, 0, 0, 0, 5, 0x12, 0, 0, 0];
+            let size = 8 + sid.len();
+            let mut bytes = vec![0u8; size];
+            bytes[0] = ace_type;
+            bytes[2..4].copy_from_slice(&(size as u16).to_le_bytes());
+            bytes[4..8].copy_from_slice(&mask.to_le_bytes());
+            bytes[8..].copy_from_slice(&sid);
+            let pointer = bytes.as_mut_ptr() as *mut core::ffi::c_void;
+            (bytes, pointer)
+        }
+
+        let (allow_bytes, allow_pointer) = ace_bytes(ACCESS_ALLOWED_ACE_TYPE, FILE_READ_DATA);
+        let allow = unsafe { parse_ace(allow_pointer) }.expect("allowed ACE");
+        assert_eq!(allow.kind, AceKind::Allow);
+        assert_eq!(allow.mask, FILE_READ_DATA);
+        assert_eq!(allow.sid, "S-1-5-18");
+        drop(allow_bytes);
+
+        let (deny_bytes, deny_pointer) = ace_bytes(ACCESS_DENIED_ACE_TYPE, FILE_EXECUTE);
+        let deny = unsafe { parse_ace(deny_pointer) }.expect("denied ACE");
+        assert_eq!(deny.kind, AceKind::Deny);
+        assert_eq!(deny.mask, FILE_EXECUTE);
+        assert_eq!(deny.sid, "S-1-5-18");
+        drop(deny_bytes);
     }
 }
