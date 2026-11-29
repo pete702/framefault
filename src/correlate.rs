@@ -291,7 +291,9 @@ fn findings_from(signals: &[&Signal], ruleset: &RuleSet) -> Vec<Finding> {
                     }
                     _ => entry.next_steps = rule.next_steps.clone(),
                 }
-            } else if rule.id == "bugcheck_1001" && entry.next_steps.is_empty() {
+            } else if matches!(rule.id.as_str(), "bugcheck_1001" | "kernel_dmp_bsod")
+                && entry.next_steps.is_empty()
+            {
                 if let Some(code) = crate::rules::bugcheck_code(signal) {
                     entry
                         .next_steps

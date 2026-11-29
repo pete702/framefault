@@ -314,7 +314,7 @@ impl App {
             path: None,
             pending: None,
             pending_path: None,
-            status: "Drop a crash folder, .wer, .xml, .log or user-mode .dmp to begin.".to_owned(),
+            status: "Drop a crash folder, .wer, .xml, .log or .dmp to begin.".to_owned(),
             logo: Some(logo),
             copied: false,
             card_copied: false,
@@ -807,7 +807,7 @@ impl App {
             Analysis::NoAnchor { note } => {
                 ui.heading("No crash anchor found");
                 ui.label(
-                    "Drop a crash folder, Report.wer, CrashContext.runtime-xml, Player.log or a user-mode .dmp.",
+                    "Drop a crash folder, Report.wer, CrashContext.runtime-xml, Player.log or a .dmp (user-mode or kernel BSOD).",
                 );
                 if let Some(note) = note {
                     ui.label(RichText::new(note.as_str()).small().weak());
@@ -981,7 +981,7 @@ impl App {
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.label(format!(
-            "Read-Only | 0 Admin | No Drivers | User-space .dmp | v{}",
+            "Read-Only | 0 Admin | No Drivers | User + Dropped Kernel .dmp | v{}",
             env!("CARGO_PKG_VERSION")
         ));
         ui.separator();

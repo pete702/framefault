@@ -6,23 +6,32 @@
 
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use chrono::{DateTime, Local, Utc};
+use kdmp_parser::gxa::Gxa;
+use kdmp_parser::parse::KernelDumpParser;
 use minidump::{Minidump, MinidumpException, MinidumpModule, MinidumpModuleList, Module};
 use walkdir::WalkDir;
 
 use crate::model::Signal;
 
 const MAX_DUMPS: usize = 6;
+const DUMP_HEADER64_SIZE: u64 = 0x2000;
+const DUMP_HEADER64_READ: usize = 0x1000;
+const TRIAGE_HEADER_SIZE: usize = 0x80;
+const IMAGE_FILE_MACHINE_AMD64: u32 = 0x8664;
+const TRIAGE_CONTEXT_RIP: usize = 0xf8;
+const DUMP_CONTEXT_RIP: u64 = 0x348 + TRIAGE_CONTEXT_RIP as u64;
+const DUMP_EXCEPTION_ADDRESS: u64 = 0xf00 + 0x10;
 
 /// GPU/display modules that make MPO/HAGS context useful for a minidump.
 /// Bare `d3d11`/`d3d12` stay out of the global report markers because every
 /// System32 DLL would match them.
 pub const GPU_MODULE_MARKERS: &[&str] = &[
-    "nvlddmkm", "amdkmd", "igdkmd", "igfx", "d3d11", "d3d12", "dxgi",
+    "nvlddmkm", "amdkmd", "igdkmd", "igfx", "d3d11", "d3d12", "dxgi", "dxgkrnl",
 ];
 
 fn is_dmp_file(path: &Path) -> bool {
@@ -30,18 +39,40 @@ fn is_dmp_file(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("dmp"))
 }
 
-/// A kernel dump starts with `PAGE` (`PAGEDU64` on 64-bit systems); `MDMP`
-/// user-mode dumps start with `MDMP`.
-fn is_kernel_dump(path: &Path) -> bool {
-    let Ok(mut file) = File::open(path) else {
-        return false;
-    };
-    let mut header = [0u8; 8];
-    let Ok(read) = file.read(&mut header) else {
-        return false;
-    };
-    let head = &header[..read];
-    head.starts_with(b"PAGEDU64") || head.starts_with(b"PAGE")
+/// Kernel dumps start with `PAGEDU64` on 64-bit Windows; user-mode dumps start
+/// with `MDMP`.
+fn read_at(file: &mut File, offset: u64, length: usize) -> Option<Vec<u8>> {
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut bytes = vec![0u8; length];
+    let mut filled = 0usize;
+    while filled < length {
+        let read = file.read(&mut bytes[filled..]).ok()?;
+        if read == 0 {
+            break;
+        }
+        filled += read;
+    }
+    bytes.truncate(filled);
+    Some(bytes)
+}
+
+fn read_u32(bytes: &[u8], offset: usize) -> Option<u32> {
+    let slice = bytes.get(offset..offset + 4)?;
+    Some(u32::from_le_bytes(slice.try_into().ok()?))
+}
+
+fn read_u64(bytes: &[u8], offset: usize) -> Option<u64> {
+    let slice = bytes.get(offset..offset + 8)?;
+    Some(u64::from_le_bytes(slice.try_into().ok()?))
+}
+
+fn read_i64(bytes: &[u8], offset: usize) -> Option<i64> {
+    read_u64(bytes, offset).map(|value| value as i64)
+}
+
+fn read_u64_at(file: &mut File, offset: u64) -> Option<u64> {
+    let bytes = read_at(file, offset, 8)?;
+    read_u64(&bytes, 0)
 }
 
 fn is_saved_crashes_dir(path: &Path) -> bool {
@@ -119,12 +150,39 @@ fn parse_dump(path: &Path, explicit: bool) -> Option<Signal> {
     let mtime = fs::metadata(path)
         .and_then(|meta| meta.modified())
         .ok()
-        .map(DateTime::<Local>::from)?;
+        .map(DateTime::<Local>::from)
+        .unwrap_or_else(Local::now);
 
-    if is_kernel_dump(path) {
-        // Kernel dumps need admin-only APIs; never crash the scan over one.
-        // An explicitly dropped file still gets a safe Info signal.
-        return explicit.then(|| kernel_signal(mtime));
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) => {
+            if explicit && error.kind() == std::io::ErrorKind::PermissionDenied {
+                return Some(access_denied_signal(mtime));
+            }
+            return None;
+        }
+    };
+
+    let mut head = [0u8; 8];
+    let read = match file.read(&mut head) {
+        Ok(read) => read,
+        Err(error) => {
+            if explicit && error.kind() == std::io::ErrorKind::PermissionDenied {
+                return Some(access_denied_signal(mtime));
+            }
+            return None;
+        }
+    };
+    if read >= 8 && &head == b"PAGEDU64" {
+        return parse_kernel_dump(path, &mut file, explicit, mtime);
+    }
+    if head.starts_with(b"PAGE") {
+        return explicit.then(|| {
+            unsupported_kernel_signal(
+                mtime,
+                "Kernel PAGEDUMP dump is not supported; only 64-bit PAGEDU64 dumps are read.",
+            )
+        });
     }
 
     let dump = Minidump::read_path(path).ok()?;
@@ -186,6 +244,307 @@ fn parse_dump(path: &Path, explicit: bool) -> Option<Signal> {
     Some(signal)
 }
 
+fn parse_kernel_dump(
+    path: &Path,
+    file: &mut File,
+    explicit: bool,
+    mtime: DateTime<Local>,
+) -> Option<Signal> {
+    // Kernel dumps are only ever inspected when the user drops one by hand.
+    if !explicit {
+        return None;
+    }
+    let Some(header) = read_at(file, 0, DUMP_HEADER64_READ) else {
+        return explicit
+            .then(|| unsupported_kernel_signal(mtime, "Kernel dump header is unreadable."));
+    };
+    if header.len() < 0x1000 {
+        return explicit.then(|| {
+            unsupported_kernel_signal(mtime, "Kernel PAGEDU64 dump header is incomplete.")
+        });
+    }
+    let Some(code) = read_u32(&header, 0x38) else {
+        return explicit
+            .then(|| unsupported_kernel_signal(mtime, "Kernel dump has no bugcheck code."));
+    };
+    let Some(parameters) = read_parameters(&header) else {
+        return explicit
+            .then(|| unsupported_kernel_signal(mtime, "Kernel dump parameters are incomplete."));
+    };
+    let Some(dump_type) = read_u32(&header, 0xf98) else {
+        return explicit.then(|| unsupported_kernel_signal(mtime, "Kernel dump type is missing."));
+    };
+    let time = read_i64(&header, 0xfa8)
+        .and_then(filetime_to_local)
+        .unwrap_or(mtime);
+    // Context records are only decoded for AMD64; another machine type still
+    // gets the bugcheck code, but no guessed faulting driver.
+    let is_amd64 = read_u32(&header, 0x30) == Some(IMAGE_FILE_MACHINE_AMD64);
+
+    match dump_type {
+        4 => parse_triage_dump(file, code, parameters, time, is_amd64),
+        1 | 2 | 5 => {
+            let kind = match dump_type {
+                1 => "Full",
+                2 => "Kernel",
+                _ => "Bitmap",
+            };
+            parse_full_kernel_dump(path, code, parameters, time, kind, is_amd64)
+        }
+        _ => explicit.then(|| {
+            unsupported_kernel_signal(
+                time,
+                &format!("Kernel dump type {dump_type} is not supported."),
+            )
+        }),
+    }
+}
+
+fn parse_triage_dump(
+    file: &mut File,
+    code: u32,
+    parameters: [u64; 4],
+    time: DateTime<Local>,
+    is_amd64: bool,
+) -> Option<Signal> {
+    let triage = read_at(file, DUMP_HEADER64_SIZE, TRIAGE_HEADER_SIZE);
+    let mut faulting = None;
+    if let (true, Some(triage)) = (is_amd64, triage) {
+        let rip = triage_context_rip(file, &triage).or_else(|| triage_exception_rip(file, &triage));
+        if let Some(rip) = rip {
+            faulting = triage_driver_for_rip(file, &triage, rip);
+        }
+    }
+    Some(kernel_dump_signal(
+        time, code, parameters, "Triage", faulting,
+    ))
+}
+
+fn parse_full_kernel_dump(
+    path: &Path,
+    header_code: u32,
+    header_parameters: [u64; 4],
+    header_time: DateTime<Local>,
+    kind: &str,
+    is_amd64: bool,
+) -> Option<Signal> {
+    let parsed = KernelDumpParser::new(path).ok();
+    let (code, parameters, time, rip) = match parsed.as_ref() {
+        Some(parser) => {
+            let headers = parser.headers();
+            (
+                if headers.bug_check_code == 0 {
+                    header_code
+                } else {
+                    headers.bug_check_code
+                },
+                if headers
+                    .bug_check_code_parameters
+                    .iter()
+                    .all(|value| *value == 0)
+                {
+                    header_parameters
+                } else {
+                    headers.bug_check_code_parameters
+                },
+                filetime_to_local(headers.system_time).unwrap_or(header_time),
+                {
+                    let context_rip = parser.context_record().rip;
+                    if context_rip == 0 {
+                        parser.exception_record().exception_address
+                    } else {
+                        context_rip
+                    }
+                },
+            )
+        }
+        None => (header_code, header_parameters, header_time, 0),
+    };
+    let faulting = parsed
+        .as_ref()
+        .filter(|_| is_amd64)
+        .and_then(|parser| kernel_module_for_rip(parser, rip));
+    Some(kernel_dump_signal(time, code, parameters, kind, faulting))
+}
+
+fn kernel_module_for_rip(parser: &KernelDumpParser, rip: u64) -> Option<String> {
+    if rip == 0 {
+        return None;
+    }
+    parser.kernel_modules().find_map(|(range, name)| {
+        let start = range.start.u64();
+        let end = range.end.u64();
+        (rip >= start && rip < end).then(|| module_basename(name))
+    })
+}
+
+fn triage_context_rip(file: &mut File, triage: &[u8]) -> Option<u64> {
+    if let Some(offset) = read_u32(triage, 0x0c).filter(|offset| *offset != 0) {
+        if let Some(rip) = read_u64_at(file, offset as u64 + TRIAGE_CONTEXT_RIP as u64) {
+            if rip != 0 {
+                return Some(rip);
+            }
+        }
+    }
+    let rip = read_u64_at(file, DUMP_CONTEXT_RIP)?;
+    (rip != 0).then_some(rip)
+}
+
+fn triage_exception_rip(file: &mut File, triage: &[u8]) -> Option<u64> {
+    if let Some(offset) = read_u32(triage, 0x10).filter(|offset| *offset != 0) {
+        if let Some(address) = read_u64_at(file, offset as u64 + 0x10) {
+            if address != 0 {
+                return Some(address);
+            }
+        }
+    }
+    let address = read_u64_at(file, DUMP_EXCEPTION_ADDRESS)?;
+    (address != 0).then_some(address)
+}
+
+fn triage_driver_for_rip(file: &mut File, triage: &[u8], rip: u64) -> Option<String> {
+    let driver_list = read_u32(triage, 0x30)? as u64;
+    let driver_count = (read_u32(triage, 0x34)? as usize).min(4096);
+    let string_pool = read_u32(triage, 0x38)? as u64;
+    let string_pool_size = read_u32(triage, 0x3c)? as u64;
+    let file_len = file.metadata().ok()?.len();
+    let pool_end = string_pool.saturating_add(string_pool_size).min(file_len);
+
+    for index in 0..driver_count {
+        let Some(entry_offset) = driver_list.checked_add(index as u64 * 0x90) else {
+            break;
+        };
+        let Some(entry) = read_at(file, entry_offset, 0x90) else {
+            break;
+        };
+        let Some(base) = read_u64(&entry, 0x38) else {
+            break;
+        };
+        let Some(size) = read_u32(&entry, 0x48) else {
+            break;
+        };
+        if rip < base || rip >= base.saturating_add((size as u64).max(1)) {
+            continue;
+        }
+        let Some(name_offset) = read_u32(&entry, 0x00) else {
+            break;
+        };
+        if let Some(name) = read_driver_name(file, name_offset as u64, string_pool, pool_end) {
+            return Some(name);
+        }
+    }
+
+    let broken = read_u32(triage, 0x40).filter(|offset| *offset != 0)?;
+    read_driver_name(file, broken as u64, string_pool, pool_end)
+}
+
+fn read_driver_name(
+    file: &mut File,
+    name_offset: u64,
+    pool_start: u64,
+    pool_end: u64,
+) -> Option<String> {
+    if name_offset < pool_start || name_offset.checked_add(4)? > pool_end {
+        return None;
+    }
+    let length = read_at(file, name_offset, 4)?;
+    let chars = read_u32(&length, 0)? as usize;
+    if chars == 0 || chars > 500 {
+        return None;
+    }
+    let bytes = read_at(file, name_offset + 4, chars * 2)?;
+    if bytes.len() < chars * 2 {
+        return None;
+    }
+    let units: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
+        .collect();
+    let name = String::from_utf16_lossy(&units)
+        .trim_end_matches('\0')
+        .to_owned();
+    (!name.is_empty()).then_some(name)
+}
+
+fn read_parameters(header: &[u8]) -> Option<[u64; 4]> {
+    Some([
+        read_u64(header, 0x40)?,
+        read_u64(header, 0x48)?,
+        read_u64(header, 0x50)?,
+        read_u64(header, 0x58)?,
+    ])
+}
+
+fn kernel_dump_signal(
+    time: DateTime<Local>,
+    code: u32,
+    parameters: [u64; 4],
+    kind: &str,
+    faulting: Option<String>,
+) -> Signal {
+    let mut signal = Signal::new("dmp", time);
+    signal.provider = faulting.clone().unwrap_or_else(|| "Minidump".to_owned());
+    signal
+        .fields
+        .insert("Kind".to_owned(), "kernel_bsod".to_owned());
+    signal
+        .fields
+        .insert("BugcheckCode".to_owned(), format!("0x{code:08X}"));
+    for (index, parameter) in parameters.iter().enumerate() {
+        signal.fields.insert(
+            format!("BugCheckParameter{}", index + 1),
+            format!("0x{parameter:016X}"),
+        );
+    }
+    signal.fields.insert("DumpType".to_owned(), kind.to_owned());
+    if let Some(name) = &faulting {
+        signal
+            .fields
+            .insert("FaultingModule".to_owned(), name.clone());
+    }
+
+    let mut detail = format!(
+        "Kernel BSOD dump ({kind}): BSOD 0x{code:08X} params=(0x{:016X}, 0x{:016X}, 0x{:016X}, 0x{:016X})",
+        parameters[0], parameters[1], parameters[2], parameters[3]
+    );
+    if let Some(name) = faulting {
+        detail.push_str(&format!("; faulting driver {name}"));
+    }
+    signal.detail = detail;
+    signal
+}
+
+fn filetime_to_local(value: i64) -> Option<DateTime<Local>> {
+    let ticks = u64::try_from(value).ok()?;
+    let seconds = ticks / 10_000_000;
+    let nanos = ((ticks % 10_000_000) * 100) as u32;
+    let unix = seconds.checked_sub(11_644_473_600)?;
+    DateTime::<Utc>::from_timestamp(i64::try_from(unix).ok()?, nanos)
+        .map(|utc| utc.with_timezone(&Local))
+}
+
+fn access_denied_signal(time: DateTime<Local>) -> Signal {
+    let mut signal = Signal::new("dmp", time);
+    signal.provider = "Minidump".to_owned();
+    signal
+        .fields
+        .insert("Kind".to_owned(), "access_denied".to_owned());
+    signal.detail = "Access denied reading Windows Minidump — copy the .dmp file to Desktop first to inspect without admin rights".to_owned();
+    signal
+}
+
+fn unsupported_kernel_signal(time: DateTime<Local>, detail: &str) -> Signal {
+    let mut signal = Signal::new("dmp", time);
+    signal.provider = "Minidump".to_owned();
+    signal
+        .fields
+        .insert("Kind".to_owned(), "kernel_unsupported".to_owned());
+    signal.detail = detail.to_owned();
+    signal
+}
+
 /// Windows time_t in the dump header; zero/absent falls back to file mtime.
 /// MiscInfo only records process creation, so it is not used as crash time.
 fn dump_time(stamp: u32) -> Option<DateTime<Local>> {
@@ -238,16 +597,6 @@ fn is_gpu_module(name: &str) -> bool {
     GPU_MODULE_MARKERS
         .iter()
         .any(|marker| lower.contains(marker))
-}
-
-fn kernel_signal(time: DateTime<Local>) -> Signal {
-    let mut signal = Signal::new("dmp", time);
-    signal.provider = "Minidump".to_owned();
-    signal.fields.insert("Kind".to_owned(), "kernel".to_owned());
-    signal.detail = "Kernel-mode PAGEDU64 minidump: not parsed without administrator rights. \
-                     FrameFault reads user-mode MDMP dumps only."
-        .to_owned();
-    signal
 }
 
 #[cfg(test)]
@@ -397,6 +746,61 @@ mod tests {
         assert!(crash_rule.matches(&signal));
     }
 
+    const TRIAGE_OFFSET: usize = 0x2000;
+    const TRIAGE_CONTEXT_OFFSET: usize = 0x2100;
+    const TRIAGE_DRIVER_OFFSET: usize = 0x2300;
+    const TRIAGE_STRING_POOL: usize = 0x2400;
+    const TRIAGE_DRIVER_BASE: u64 = 0xFFFF_F805_1234_0000;
+    const TRIAGE_BUGCHECK: u32 = 0x116;
+
+    fn write_kernel_u32(out: &mut [u8], offset: usize, value: u32) {
+        out[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn write_kernel_u64(out: &mut [u8], offset: usize, value: u64) {
+        out[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    }
+
+    /// Minimal 64-bit PAGEDU64 **Triage** dump: DUMP_HEADER64, a triage header
+    /// pointing at a context record, one driver entry, and a UTF-16 name pool.
+    fn synthetic_triage() -> Vec<u8> {
+        let name = "nvlddmkm.sys";
+        let units: Vec<u16> = name.encode_utf16().collect();
+        let mut out = vec![0u8; TRIAGE_STRING_POOL + 4 + units.len() * 2 + 2];
+
+        out[..8].copy_from_slice(b"PAGEDU64");
+        out[4..8].copy_from_slice(b"DU64");
+        write_kernel_u32(&mut out, 0x38, TRIAGE_BUGCHECK);
+        write_kernel_u64(&mut out, 0x40, 0);
+        write_kernel_u64(&mut out, 0x48, 0);
+        write_kernel_u64(&mut out, 0x50, 0);
+        write_kernel_u64(&mut out, 0x58, 0);
+        write_kernel_u32(&mut out, 0x30, IMAGE_FILE_MACHINE_AMD64);
+        // DumpType 4 == Triage; SystemTime stays 0 so the file mtime is used.
+        write_kernel_u32(&mut out, 0xf98, 4);
+
+        write_kernel_u32(&mut out, TRIAGE_OFFSET + 0x0c, TRIAGE_CONTEXT_OFFSET as u32);
+        write_kernel_u32(&mut out, TRIAGE_OFFSET + 0x30, TRIAGE_DRIVER_OFFSET as u32);
+        write_kernel_u32(&mut out, TRIAGE_OFFSET + 0x34, 1);
+        write_kernel_u32(&mut out, TRIAGE_OFFSET + 0x38, TRIAGE_STRING_POOL as u32);
+        let pool_size = out.len() - TRIAGE_STRING_POOL;
+        write_kernel_u32(&mut out, TRIAGE_OFFSET + 0x3c, pool_size as u32);
+
+        let rip = TRIAGE_DRIVER_BASE + 0x1234;
+        write_kernel_u64(&mut out, TRIAGE_CONTEXT_OFFSET + 0xf8, rip);
+
+        write_kernel_u32(&mut out, TRIAGE_DRIVER_OFFSET, TRIAGE_STRING_POOL as u32);
+        write_kernel_u64(&mut out, TRIAGE_DRIVER_OFFSET + 0x38, TRIAGE_DRIVER_BASE);
+        write_kernel_u32(&mut out, TRIAGE_DRIVER_OFFSET + 0x48, 0x2_0000);
+
+        write_kernel_u32(&mut out, TRIAGE_STRING_POOL, units.len() as u32);
+        for (index, unit) in units.iter().enumerate() {
+            let start = TRIAGE_STRING_POOL + 4 + index * 2;
+            out[start..start + 2].copy_from_slice(&unit.to_le_bytes());
+        }
+        out
+    }
+
     #[test]
     fn kernel_pagedu64_is_skipped_automatically_and_reported_safely_on_drop() {
         let path = unique_temp_path("kernel.dmp");
@@ -410,10 +814,10 @@ mod tests {
         let signals = scan(&path);
         let _ = fs::remove_file(&path);
 
-        assert_eq!(explicit.get("Kind"), Some("kernel"));
-        assert!(explicit.detail.contains("PAGEDU64"));
+        assert_eq!(explicit.get("Kind"), Some("kernel_unsupported"));
+        assert!(explicit.detail.contains("incomplete"));
         assert_eq!(signals.len(), 1);
-        assert_eq!(signals[0].get("Kind"), Some("kernel"));
+        assert_eq!(signals[0].get("Kind"), Some("kernel_unsupported"));
 
         let ruleset = crate::rules::load();
         let crash_rule = ruleset
@@ -428,5 +832,43 @@ mod tests {
             .expect("dmp_kernel_unsupported rule missing");
         assert!(!crash_rule.matches(&explicit));
         assert!(kernel_rule.matches(&explicit));
+    }
+
+    #[test]
+    fn synthetic_triage_dump_is_parsed_without_admin_rights() {
+        let path = unique_temp_path("triage.dmp");
+        fs::write(&path, synthetic_triage()).expect("write triage fixture");
+
+        assert!(
+            parse_dump(&path, false).is_none(),
+            "automatic scans must never pick up kernel dumps"
+        );
+        let signal = parse_dump(&path, true).expect("explicit triage dump");
+        let _ = fs::remove_file(&path);
+
+        assert_eq!(signal.get("Kind"), Some("kernel_bsod"));
+        assert_eq!(signal.get("DumpType"), Some("Triage"));
+        assert_eq!(signal.get("BugcheckCode"), Some("0x00000116"));
+        assert_eq!(signal.get("FaultingModule"), Some("nvlddmkm.sys"));
+        assert_eq!(signal.provider, "nvlddmkm.sys");
+        assert!(signal.detail.contains("BSOD 0x00000116"));
+
+        let ruleset = crate::rules::load();
+        let bsod_rule = ruleset
+            .rules
+            .iter()
+            .find(|rule| rule.id == "kernel_dmp_bsod")
+            .expect("kernel_dmp_bsod rule missing");
+        let crash_rule = ruleset
+            .rules
+            .iter()
+            .find(|rule| rule.id == "dmp_crash")
+            .expect("dmp_crash rule missing");
+        assert!(bsod_rule.matches(&signal));
+        assert!(!crash_rule.matches(&signal));
+
+        let headline = bsod_rule.verdict_for(&signal);
+        assert!(headline.contains("nvlddmkm.sys"), "headline: {headline}");
+        assert!(headline.contains("0x00000116"), "headline: {headline}");
     }
 }

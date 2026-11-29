@@ -155,12 +155,13 @@ next_steps = ["Update or reinstall the game's anti-cheat component", "Remove con
 
 # ---------------------------------------------------------------------------
 # User-mode minidumps (.dmp) - metadata only, no stack/memory/strings.
+# Dropped kernel PAGEDU64 dumps use the BugcheckCode rule below.
 # ---------------------------------------------------------------------------
 
 [[rules]]
 id = "dmp_crash"
 source = "dmp"
-# Kernel PAGEDU64 signals have no ExceptionCode and use their own Info rule.
+# Kernel PAGEDU64 signals have no ExceptionCode and use their own rules.
 match_field = "ExceptionCode"
 weight = 30
 verdict = "User-mode application crash (minidump)"
@@ -182,11 +183,30 @@ note = "Faulting module from the user-mode minidump."
 id = "dmp_kernel_unsupported"
 source = "dmp"
 match_field = "Kind"
-match_value = "kernel"
+match_value = "kernel_unsupported"
 weight = 1
-verdict = "Kernel PAGEDU64 dump - not parsed without administrator rights"
+verdict = "Kernel PAGEDU64 dump - unsupported or malformed header"
 confidence = "Info"
-next_steps = ["Export a user-mode .dmp from the app or game, or use WER/Event Log evidence", "Kernel dumps need admin-only tooling and are intentionally out of scope"]
+next_steps = ["Copy the .dmp file to Desktop and drop it again", "FrameFault reads Triage/Full/Kernel/Bitmap dumps read-only; no admin rights are required"]
+
+[[rules]]
+id = "dmp_access_denied"
+source = "dmp"
+match_field = "Kind"
+match_value = "access_denied"
+weight = 1
+verdict = "Windows Minidump is not readable without administrator rights"
+confidence = "Info"
+next_steps = ["Copy the .dmp file to Desktop (or another user-writable folder) and drop it again"]
+
+[[rules]]
+id = "kernel_dmp_bsod"
+source = "dmp"
+match_field = "BugcheckCode"
+weight = 35
+confidence = "High"
+verdict = "Kernel BSOD crash (dmp)"
+link = "https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-code-reference2"
 
 # ---------------------------------------------------------------------------
 # AppContainer / Chromium-Electron install-directory ACL.

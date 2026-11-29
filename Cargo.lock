@@ -874,6 +874,7 @@ dependencies = [
  "dirs",
  "eframe",
  "fontdue",
+ "kdmp-parser",
  "minidump",
  "notify",
  "quick-xml 0.42.0",
@@ -1347,6 +1348,12 @@ dependencies = [
  "futures-util",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "kdmp-parser"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "99d709726befe4d422b54188f582e22c6bc77fa415a82a1da92ba4055bb31185"
 
 [[package]]
 name = "khronos_api"

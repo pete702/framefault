@@ -6,12 +6,16 @@
 - **Context-aware advisor.** GPU/display/OOM findings now respect the live machine: disabled MPO/HAGS advice is removed or replaced, `TdrLevel=0`, long uptime and low disk space add targeted next steps, Intel 13th/14th Gen Raptor Lake signatures and DLSS Frame Generation + HAGS combinations get expert guidance.
 - **Crash Card image.** **Copy Card Image** renders a local 760×460 verdict card (icon, confidence badge, redacted evidence and next steps, hardware line) and puts the RGBA image on the clipboard. No network or upload is involved.
 - **External rules.** Portable builds can load optional `rules.toml` and `rules.d/*.toml` next to the executable. Malformed files or unsupported versions are ignored with a visible warning; matching IDs override built-ins and new IDs extend them. Only `http://`/`https://` reference links are kept or opened.
+- **Dropped kernel BSOD dumps.** An explicitly dropped 64-bit `PAGEDU64` dump is now parsed read-only: Triage, Full, Kernel and Bitmap types all yield the bugcheck code, decoded stop name, parameters, dump type and faulting driver. Kernel dumps are still never auto-scanned and `C:\Windows\Minidump` / `LiveKernelReports` are never opened on their own. A `PermissionDenied` read shows a clear Info message asking you to copy the `.dmp` to Desktop instead of silently skipping it.
+- The status bar now reads `User + Dropped Kernel .dmp | v0.3.0`.
 
 ### Accuracy & Parsers
+- Kernel Triage dumps (`DumpType 4`) are decoded without admin APIs by reading the `DUMP_HEADER64` and triage headers directly; Full/Kernel/Bitmap types go through `kdmp-parser`. Unknown types and 32-bit `PAGEDUMP` files stay honest "unsupported" signals.
+- New `kernel_dmp_bsod` rule decodes the stop code, names the faulting `.sys` in the headline, adds the decoded hint as a next step, and marks `nvlddmkm.sys` / `amdkmdag.sys` / `dxgkrnl.sys` BSODs as GPU context so MPO/HAGS/TDR advice appears.
 - External rule files are merged in stable alphabetical order without panics on invalid TOML.
 
 ### Build & CI
-- Version 0.3.0, part 1 of the context/advisory work.
+- Version 0.3.0, part 3 of 3: context-aware advisor, external rules, Crash Card image and explicitly dropped kernel BSOD dumps.
 
 ## [0.2.2]
 

@@ -27,6 +27,7 @@ walkdir = "2"
 dirs = "7"
 notify = "9"
 minidump = "0.27"
+kdmp-parser = "0.9"
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 tiny-skia = { version = "0.12", default-features = false, features = ["std"] }
 fontdue = { version = "0.9", default-features = false, features = ["std", "simd"] }

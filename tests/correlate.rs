@@ -1256,3 +1256,99 @@ fn dmp_and_event_1000_merge_when_the_event_module_is_unknown() {
         "the informative dmp module must win: {finding:#?}"
     );
 }
+
+fn kernel_u32(bytes: &mut [u8], offset: usize, value: u32) {
+    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn kernel_u64(bytes: &mut [u8], offset: usize, value: u64) {
+    bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+}
+
+/// Minimal PAGEDU64 Triage dump whose faulting RIP lands in a GPU driver.
+fn triage_bytes() -> Vec<u8> {
+    const TRIAGE: usize = 0x2000;
+    const CONTEXT: usize = 0x2100;
+    const DRIVERS: usize = 0x2300;
+    const POOL: usize = 0x2400;
+    const BASE: u64 = 0xFFFF_F805_1234_0000;
+
+    let units: Vec<u16> = "amdkmdag.sys".encode_utf16().collect();
+    let mut out = vec![0u8; POOL + 4 + units.len() * 2 + 2];
+    out[..8].copy_from_slice(b"PAGEDU64");
+    kernel_u32(&mut out, 0x38, 0x0000_0116);
+    kernel_u32(&mut out, 0x30, 0x8664); // IMAGE_FILE_MACHINE_AMD64
+    kernel_u32(&mut out, 0xf98, 4); // DumpType::Triage
+
+    kernel_u32(&mut out, TRIAGE + 0x0c, CONTEXT as u32);
+    kernel_u32(&mut out, TRIAGE + 0x30, DRIVERS as u32);
+    kernel_u32(&mut out, TRIAGE + 0x34, 1);
+    kernel_u32(&mut out, TRIAGE + 0x38, POOL as u32);
+    let pool_size = out.len() - POOL;
+    kernel_u32(&mut out, TRIAGE + 0x3c, pool_size as u32);
+
+    kernel_u64(&mut out, CONTEXT + 0xf8, BASE + 0x1234);
+    kernel_u32(&mut out, DRIVERS, POOL as u32);
+    kernel_u64(&mut out, DRIVERS + 0x38, BASE);
+    kernel_u32(&mut out, DRIVERS + 0x48, 0x2_0000);
+
+    kernel_u32(&mut out, POOL, units.len() as u32);
+    for (index, unit) in units.iter().enumerate() {
+        let start = POOL + 4 + index * 2;
+        out[start..start + 2].copy_from_slice(&unit.to_le_bytes());
+    }
+    out
+}
+
+#[test]
+fn kernel_triage_dump_produces_a_decoded_bsod_incident() {
+    let unique = format!(
+        "framefault-triage-{}-{}.dmp",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock")
+            .as_nanos()
+    );
+    let path = std::env::temp_dir().join(unique);
+    std::fs::write(&path, triage_bytes()).expect("write synthetic triage dump");
+
+    let signals = framefault::sources::dmp::scan(&path);
+    let _ = std::fs::remove_file(&path);
+
+    assert_eq!(signals.len(), 1, "explicit drop must produce one signal");
+    assert_eq!(signals[0].get("Kind"), Some("kernel_bsod"));
+    assert_eq!(signals[0].get("FaultingModule"), Some("amdkmdag.sys"));
+
+    let ruleset = framefault::rules::load();
+    let analysis = framefault::correlate::run(&signals, &ruleset);
+    let Analysis::Results { incidents, .. } = &analysis else {
+        panic!("expected incidents, got {analysis:?}");
+    };
+    let finding = incidents[0]
+        .findings
+        .iter()
+        .find(|finding| finding.verdict.contains("VIDEO_TDR_FAILURE"))
+        .unwrap_or_else(|| panic!("decoded BSOD verdict missing: {:#?}", incidents[0]));
+    assert!(
+        finding.verdict.contains("amdkmdag.sys"),
+        "{:?}",
+        finding.verdict
+    );
+    assert!(
+        finding
+            .next_steps
+            .iter()
+            .any(|step| step.contains("GPU driver stopped responding")),
+        "TDR advice missing: {:?}",
+        finding.next_steps
+    );
+
+    let md =
+        framefault::report::markdown_for_incident(&SystemContext::default(), &incidents[0], None);
+    assert!(md.contains("0x00000116"), "{md}");
+    assert!(
+        framefault::report::incident_has_gpu_context(&incidents[0]),
+        "a GPU-driver BSOD must carry GPU context"
+    );
+}

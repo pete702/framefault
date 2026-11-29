@@ -134,6 +134,9 @@ impl Rule {
         if self.id == "dmp_crash" {
             return headline(signal).unwrap_or_else(|| self.verdict.clone());
         }
+        if self.id == "kernel_dmp_bsod" {
+            return bugcheck_headline(signal).unwrap_or_else(|| self.verdict.clone());
+        }
         // Kernel-Power 41 is a BSOD only when Windows recorded a non-zero
         // bugcheck code. Code 0 (or no code) is a plain sudden power loss
         // and must keep the rule's own verdict.
@@ -162,6 +165,9 @@ fn detail_field(detail: &str, label: &str) -> Option<String> {
 /// Short, human headline for Application Error 1000: process, code, module.
 pub fn headline(signal: &crate::model::Signal) -> Option<String> {
     if signal.source == "dmp" {
+        if signal.get("BugcheckCode").is_some() {
+            return bugcheck_headline(signal);
+        }
         return dmp_headline(signal);
     }
     let app = signal
@@ -327,7 +333,12 @@ pub fn bugcheck_code(signal: &crate::model::Signal) -> Option<u32> {
 }
 
 pub fn bugcheck_headline(signal: &crate::model::Signal) -> Option<String> {
-    bugcheck_code(signal).map(crate::codes::format_bugcheck)
+    let code = bugcheck_code(signal)?;
+    let headline = crate::codes::format_bugcheck(code);
+    match signal.get("FaultingModule") {
+        Some(module) if !module.is_empty() => Some(format!("{headline} ({module})")),
+        _ => Some(headline),
+    }
 }
 
 pub fn is_safe_link(link: &str) -> bool {
