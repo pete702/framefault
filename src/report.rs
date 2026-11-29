@@ -391,6 +391,27 @@ mod tests {
     }
 
     #[test]
+    fn appcontainer_acl_command_survives_the_copied_report() {
+        let ruleset = crate::rules::load();
+        let rule = ruleset
+            .rules
+            .iter()
+            .find(|rule| rule.id == "appcontainer_acl_missing")
+            .expect("appcontainer_acl_missing rule missing");
+        let mut acl = incident("Game.exe", &rule.verdict);
+        acl.findings[0].next_steps = rule.next_steps.clone();
+
+        let md = markdown_for_incident(&SystemContext::default(), &acl, None);
+
+        assert!(md.contains("missing S-1-15-2-1"), "{md}");
+        assert!(
+            md.contains(r#"*S-1-15-2-1:(OI)(CI)(RX)"#),
+            "the ACL remediation command was redacted: {md}"
+        );
+        assert!(!md.contains("[REDACTED-SID]"), "{md}");
+    }
+
+    #[test]
     fn mpo_and_overlays_only_show_with_gpu_context() {
         let ctx = SystemContext {
             cpu: "CPU Test".to_owned(),

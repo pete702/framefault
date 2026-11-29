@@ -582,6 +582,7 @@ fn mask_ipv4(input: &str) -> String {
 }
 
 fn mask_sid(input: &str) -> String {
+    const PUBLIC_ALL_APPLICATION_PACKAGES_SID: &str = "S-1-15-2-1";
     let chars: Vec<char> = input.chars().collect();
     let prefix: Vec<char> = "S-1-".chars().collect();
     let mut out = String::with_capacity(input.len());
@@ -592,7 +593,12 @@ fn mask_sid(input: &str) -> String {
             while j < chars.len() && (chars[j].is_ascii_digit() || chars[j] == '-') {
                 j += 1;
             }
-            out.push_str("[REDACTED-SID]");
+            let token: String = chars[i..j].iter().collect();
+            if token == PUBLIC_ALL_APPLICATION_PACKAGES_SID {
+                out.push_str(&token);
+            } else {
+                out.push_str("[REDACTED-SID]");
+            }
             i = j;
             continue;
         }
@@ -675,6 +681,16 @@ mod tests {
         assert!(!out.contains("S-1-5-21"));
         assert!(!out.contains("a0e9b465"));
         assert!(out.contains("[REDACTED-SERIAL]"));
+    }
+
+    #[test]
+    fn public_all_application_packages_sid_is_not_redacted() {
+        assert_eq!(redact("S-1-15-2-1"), "S-1-15-2-1");
+
+        let out = redact("S-1-15-2-123456 and S-1-5-21-123-456-789-1001");
+        assert_eq!(out.matches("[REDACTED-SID]").count(), 2, "{out}");
+        assert!(!out.contains("S-1-15-2-123456"), "{out}");
+        assert!(!out.contains("S-1-5-21-123-456-789-1001"), "{out}");
     }
 
     #[test]

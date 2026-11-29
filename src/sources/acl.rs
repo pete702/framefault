@@ -6,12 +6,33 @@
 //! Chromium's `install_dir_access.cc`.
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::model::Signal;
 
 const ALL_APPLICATION_PACKAGES: &str = "S-1-15-2-1";
 const APP_CONTAINER_PREFIX: &str = "S-1-15-2-";
+
+/// First AppPath/ModulePath whose parent is not a Windows system directory.
+fn app_dir_for_signal(signal: &Signal) -> Option<PathBuf> {
+    for field in ["AppPath", "ModulePath"] {
+        let Some(raw_path) = signal.get(field) else {
+            continue;
+        };
+        let raw_path = raw_path.trim().trim_matches('"');
+        if raw_path.is_empty() {
+            continue;
+        }
+        let Some(dir) = Path::new(raw_path).parent() else {
+            continue;
+        };
+        if is_system_dir(dir) {
+            continue;
+        }
+        return Some(dir.to_path_buf());
+    }
+    None
+}
 
 /// True only when the DACL has some specific AppContainer SID but not
 /// ALL APPLICATION PACKAGES. Normal user/group DACLs never trigger this.
@@ -57,24 +78,14 @@ pub fn crash_acl_signals(signals: &[Signal]) -> Vec<Signal> {
         if code != 0x8000_0003 {
             continue;
         }
-        let Some(raw_path) = signal.get("AppPath").or_else(|| signal.get("ModulePath")) else {
+        let Some(dir) = app_dir_for_signal(signal) else {
             continue;
         };
-        let raw_path = raw_path.trim().trim_matches('"');
-        if raw_path.is_empty() {
-            continue;
-        }
-        let Some(dir) = Path::new(raw_path).parent() else {
-            continue;
-        };
-        if is_system_dir(dir) {
-            continue;
-        }
         let key = dir.to_string_lossy().to_ascii_lowercase();
         if !seen.insert(key) {
             continue;
         }
-        if !check_missing_app_packages_acl(dir) {
+        if !check_missing_app_packages_acl(&dir) {
             continue;
         }
 
@@ -161,11 +172,17 @@ pub fn check_missing_app_packages_acl(dir: &Path) -> bool {
                         ok = false;
                         break;
                     }
-                    if let Some(sid) = sid_from_ace(ace) {
-                        if let Some(text) = sid_to_string(sid) {
-                            found.push(text);
-                        }
-                    }
+                    let Some(sid) = sid_from_ace(ace) else {
+                        // Unknown ACE type or malformed SID: never claim a
+                        // positive ACL diagnosis from an incomplete walk.
+                        ok = false;
+                        break;
+                    };
+                    let Some(text) = sid_to_string(sid) else {
+                        ok = false;
+                        break;
+                    };
+                    found.push(text);
                 }
                 ok.then_some(found)
             }
@@ -268,5 +285,61 @@ mod tests {
             "S-1-5-11"
         ]));
         assert!(!missing_app_packages_from_sids(std::iter::empty::<&str>()));
+    }
+
+    #[test]
+    fn module_path_is_used_when_app_path_is_system() {
+        let mut signal = Signal::new("eventlog", chrono::Local::now());
+        signal.fields.insert(
+            "AppPath".to_owned(),
+            r"C:\Windows\System32\Game.exe".to_owned(),
+        );
+        signal.fields.insert(
+            "ModulePath".to_owned(),
+            r"D:\Games\Game\Game.dll".to_owned(),
+        );
+
+        assert_eq!(
+            app_dir_for_signal(&signal),
+            Some(PathBuf::from(r"D:\Games\Game"))
+        );
+    }
+
+    #[test]
+    fn non_system_app_path_wins_over_module_path_and_system_only_is_none() {
+        let mut signal = Signal::new("eventlog", chrono::Local::now());
+        signal
+            .fields
+            .insert("AppPath".to_owned(), r"D:\Apps\Game\Game.exe".to_owned());
+        signal
+            .fields
+            .insert("ModulePath".to_owned(), r"E:\Other\Game.dll".to_owned());
+        assert_eq!(
+            app_dir_for_signal(&signal),
+            Some(PathBuf::from(r"D:\Apps\Game"))
+        );
+
+        signal.fields.insert(
+            "AppPath".to_owned(),
+            r"C:\Windows\System32\Game.exe".to_owned(),
+        );
+        signal
+            .fields
+            .insert("ModulePath".to_owned(), r"C:\Windows\Game.dll".to_owned());
+        assert_eq!(app_dir_for_signal(&signal), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unsupported_ace_type_is_rejected() {
+        use windows::Win32::Security::ACE_HEADER;
+
+        let header = ACE_HEADER {
+            AceType: 99,
+            AceFlags: 0,
+            AceSize: 8,
+        };
+        let ace = &header as *const _ as *mut core::ffi::c_void;
+        assert!(unsafe { sid_from_ace(ace) }.is_none());
     }
 }

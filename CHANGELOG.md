@@ -9,6 +9,7 @@
 ### Accuracy & Parsers
 - A dmp + Application Error 1000 incident now uses the dmp module in the visible card title even when Event 1000 reports `unknown` or a different module.
 - `STATUS_BREAKPOINT` advice now points at the AppContainer ACL check.
+- Copied reports keep the public `S-1-15-2-1` SID so the `icacls` remediation command stays executable; other SIDs remain redacted. The ACL walk checks both `AppPath` and `ModulePath`, and returns no positive verdict when an unsupported ACE cannot be inspected.
 
 ### Build & CI
 - Version 0.2.2. Added the Windows Security/Authorization/Memory features and refreshed the universal package description.
