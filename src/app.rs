@@ -903,7 +903,11 @@ impl App {
                     ui.label(format!("• {step}"));
                 }
             }
-            if let Some(link) = &finding.link {
+            if let Some(link) = finding
+                .link
+                .as_deref()
+                .filter(|link| crate::rules::is_safe_link(link))
+            {
                 ui.hyperlink_to("Official reference", link);
             }
         }

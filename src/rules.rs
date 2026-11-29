@@ -1,3 +1,6 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -5,6 +8,9 @@ pub struct RuleSet {
     pub version: u8,
     pub window_sec: i64,
     pub rules: Vec<Rule>,
+    /// Non-fatal warnings from optional external rule files.
+    #[serde(skip)]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -324,9 +330,204 @@ pub fn bugcheck_headline(signal: &crate::model::Signal) -> Option<String> {
     bugcheck_code(signal).map(crate::codes::format_bugcheck)
 }
 
-pub fn load() -> RuleSet {
+pub fn is_safe_link(link: &str) -> bool {
+    let lower = link.to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://")
+}
+
+fn sanitize_links(set: &mut RuleSet) {
+    for rule in &mut set.rules {
+        if rule.link.as_deref().is_some_and(|link| !is_safe_link(link)) {
+            rule.link = None;
+        }
+    }
+}
+
+fn builtin_rules() -> RuleSet {
     let set: RuleSet =
         toml::from_str(include_str!("../rules.toml")).expect("rules.toml must be valid");
     assert_eq!(set.version, 1, "unsupported rules.toml version");
     set
+}
+
+fn external_rule_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let direct = dir.join("rules.toml");
+    if direct.is_file() {
+        files.push(direct);
+    }
+    let rules_dir = dir.join("rules.d");
+    if let Ok(entries) = fs::read_dir(rules_dir) {
+        let mut extra: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.is_file()
+                    && path
+                        .extension()
+                        .is_some_and(|ext| ext.to_string_lossy().eq_ignore_ascii_case("toml"))
+            })
+            .collect();
+        extra.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+        files.extend(extra);
+    }
+    files
+}
+
+fn merge_external_rules(base: &mut RuleSet, dir: &Path) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for path in external_rule_files(dir) {
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                warnings.push(format!(
+                    "Ignored external rules {}: {error}",
+                    path.display()
+                ));
+                continue;
+            }
+        };
+        let external: RuleSet = match toml::from_str(&text) {
+            Ok(ruleset) => ruleset,
+            Err(error) => {
+                warnings.push(format!(
+                    "Ignored external rules {}: invalid TOML ({error})",
+                    path.display()
+                ));
+                continue;
+            }
+        };
+        if external.version != 1 {
+            warnings.push(format!(
+                "Ignored external rules {}: unsupported version {}",
+                path.display(),
+                external.version
+            ));
+            continue;
+        }
+        for mut rule in external.rules {
+            if rule.link.as_deref().is_some_and(|link| !is_safe_link(link)) {
+                warnings.push(format!("Ignored unsafe link in external rule {}", rule.id));
+                rule.link = None;
+            }
+            if let Some(position) = base.rules.iter().position(|known| known.id == rule.id) {
+                base.rules[position] = rule;
+            } else {
+                base.rules.push(rule);
+            }
+        }
+    }
+    warnings
+}
+
+fn load_from_dir(dir: &Path) -> RuleSet {
+    let mut set = builtin_rules();
+    sanitize_links(&mut set);
+    set.warnings = merge_external_rules(&mut set, dir);
+    set
+}
+
+pub fn load() -> RuleSet {
+    match std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+    {
+        Some(dir) => load_from_dir(&dir),
+        None => {
+            let mut set = builtin_rules();
+            sanitize_links(&mut set);
+            set
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_rules_dir(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock")
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "framefault-rules-{}-{nanos}-{name}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn invalid_external_toml_is_ignored_with_a_warning() {
+        let dir = temp_rules_dir("invalid");
+        std::fs::create_dir_all(&dir).expect("create rules dir");
+        std::fs::write(dir.join("rules.toml"), "not = [valid").expect("write invalid toml");
+
+        let set = load_from_dir(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(set.rules.iter().any(|rule| rule.id == "tdr_nvidia_153"));
+        assert!(!set.warnings.is_empty(), "invalid TOML must be reported");
+    }
+
+    #[test]
+    fn external_rules_override_add_and_drop_unsafe_links() {
+        let dir = temp_rules_dir("external");
+        let rules_d = dir.join("rules.d");
+        std::fs::create_dir_all(&rules_d).expect("create rules.d");
+        std::fs::write(
+            dir.join("rules.toml"),
+            r#"
+version = 1
+window_sec = 15
+
+[[rules]]
+id = "tdr_nvidia_153"
+source = "eventlog"
+weight = 99
+verdict = "external override"
+confidence = "High"
+link = "file:///C:/calc.exe"
+"#,
+        )
+        .expect("write override");
+        std::fs::write(
+            rules_d.join("10-custom.toml"),
+            r#"
+version = 1
+window_sec = 15
+
+[[rules]]
+id = "custom_test_rule"
+source = "eventlog"
+weight = 1
+verdict = "custom"
+confidence = "Info"
+link = "https://example.com/rules"
+"#,
+        )
+        .expect("write custom");
+
+        let set = load_from_dir(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let overridden = set
+            .rules
+            .iter()
+            .find(|rule| rule.id == "tdr_nvidia_153")
+            .expect("built-in rule missing");
+        assert_eq!(overridden.weight, 99);
+        assert_eq!(overridden.verdict, "external override");
+        assert_eq!(overridden.link, None, "unsafe link must be dropped");
+
+        let custom = set
+            .rules
+            .iter()
+            .find(|rule| rule.id == "custom_test_rule")
+            .expect("custom rule missing");
+        assert_eq!(custom.link.as_deref(), Some("https://example.com/rules"));
+        assert!(is_safe_link("http://example.com"));
+        assert!(!is_safe_link("ms-settings:display"));
+        assert!(!is_safe_link("file:///C:/calc.exe"));
+    }
 }

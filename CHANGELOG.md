@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.0]
+
+### Highlights & UI
+- **Context-aware advisor.** GPU/display/OOM findings now respect the live machine: disabled MPO/HAGS advice is removed or replaced, `TdrLevel=0`, long uptime and low disk space add targeted next steps, Intel 13th/14th Gen Raptor Lake signatures and DLSS Frame Generation + HAGS combinations get expert guidance.
+- **External rules.** Portable builds can load optional `rules.toml` and `rules.d/*.toml` next to the executable. Malformed files or unsupported versions are ignored with a visible warning; matching IDs override built-ins and new IDs extend them. Only `http://`/`https://` reference links are kept or opened.
+
+### Accuracy & Parsers
+- External rule files are merged in stable alphabetical order without panics on invalid TOML.
+
+### Build & CI
+- Version 0.3.0, part 1 of the context/advisory work.
+
 ## [0.2.2]
 
 ### Highlights & UI

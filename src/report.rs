@@ -259,7 +259,11 @@ fn markdown_without_context(analysis: &Analysis) -> String {
                             out.push_str(&format!("1. {}\n", crate::redact::redact(step)));
                         }
                     }
-                    if let Some(link) = &finding.link {
+                    if let Some(link) = finding
+                        .link
+                        .as_deref()
+                        .filter(|link| crate::rules::is_safe_link(link))
+                    {
                         out.push_str(&format!("\nReference: {link}\n"));
                     }
                     out.push('\n');

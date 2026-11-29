@@ -1,3 +1,4 @@
+pub mod advisor;
 pub mod app;
 #[cfg(feature = "cli")]
 pub mod cli;
@@ -46,10 +47,17 @@ pub fn analyze_with_context(root: &Path, ctx: &SystemContext) -> Analysis {
     }
 
     let mut analysis = correlate::run(&signals, &ruleset);
-    let ring_note = format!(
+    if let Analysis::Results { incidents, .. } = &mut analysis {
+        advisor::enrich_with_context(incidents, ctx);
+    }
+    let mut ring_note = format!(
         "Event Log ring buffer: {}. If the crash is older than this, absence of events is NOT evidence of absence.",
         ctx.log_reach
     );
+    if !ruleset.warnings.is_empty() {
+        ring_note.push_str("\nExternal rules: ");
+        ring_note.push_str(&ruleset.warnings.join("; "));
+    }
     match &mut analysis {
         Analysis::Results { note, .. } | Analysis::NoAnchor { note } => {
             *note = Some(ring_note);
