@@ -52,13 +52,15 @@ Next steps   Remove GPU overclock / undervolt
 
 | Source | What it adds |
 |---|---|
-| Windows Event Log (System + Application) | GPU timeouts (TDR), WER events, application errors, BSOD codes |
+| Windows Event Log (System + Application) | GPU timeouts (TDR) and NVIDIA 13/14 errors, storage/NVMe faults, application crashes and hangs, unexpected shutdowns, BSOD codes |
 | WER `Report*.wer` (UTF-16LE / UTF-16BE / UTF-8) | Faulting module, exception code, loaded modules, overlay DLLs |
 | Unreal `CrashContext.runtime-xml` | Engine crash context, GPU and device information |
 | Unity `Player.log` and generic game logs | Engine errors, device-lost messages, the last lines before the crash |
 | User-mode `.dmp` (MDMP) | Crash time, exception code, faulting module, non-system module paths |
 | Dropped kernel `.dmp` (PAGEDU64) | Bugcheck code + decoded name, faulting driver, Triage/Full/Kernel/Bitmap dump type |
 | Windows hardware context | GPU and driver version, RAM/commit/pagefile, MPO state, live overlays |
+
+Event coverage includes Application Hang `1002` (with `AppName`, `AppPath` and `HangType`), storage/controller/NVMe events `7/11/51/129/153` (SMART, temperature and cable advice, never mixed with a GPU TDR), NVIDIA `nvlddmkm` `13/14`, and unexpected shutdown `6008`.
 
 ## Privacy & safety
 

@@ -274,18 +274,50 @@ fn redacted_frequency(inc: &Incident) -> Option<String> {
     crate::report::frequency_label(inc).map(|line| crate::redact::redact(&line))
 }
 
+/// Source column of an evidence line: `time | source | provider | detail`.
+fn evidence_source(line: &str) -> &str {
+    line.split('|').nth(1).map(str::trim).unwrap_or("")
+}
+
+/// First two evidence lines from distinct sources (for example eventlog + dmp),
+/// falling back to a second line from the same source when the incident has only
+/// one. The card renders each item separately so one long line cannot hide the
+/// other source.
 fn redacted_evidence(inc: &Incident) -> Vec<String> {
-    inc.findings
-        .first()
-        .map(|finding| {
-            finding
-                .evidence
+    let mut out: Vec<String> = Vec::new();
+    let mut sources: Vec<String> = Vec::new();
+
+    for finding in &inc.findings {
+        for line in &finding.evidence {
+            let source = evidence_source(line);
+            if sources
                 .iter()
-                .take(2)
-                .map(|line| crate::redact::redact(&crate::report::clean_evidence_for_report(line)))
-                .collect()
-        })
-        .unwrap_or_default()
+                .any(|known| known.eq_ignore_ascii_case(source))
+            {
+                continue;
+            }
+            sources.push(source.to_owned());
+            out.push(crate::redact::redact(
+                &crate::report::clean_evidence_for_report(line),
+            ));
+            if out.len() >= 2 {
+                return out;
+            }
+        }
+    }
+
+    for finding in &inc.findings {
+        for line in &finding.evidence {
+            let cleaned = crate::redact::redact(&crate::report::clean_evidence_for_report(line));
+            if !out.contains(&cleaned) {
+                out.push(cleaned);
+                if out.len() >= 2 {
+                    return out;
+                }
+            }
+        }
+    }
+    out
 }
 
 fn redacted_next_steps(inc: &Incident) -> Vec<String> {
@@ -309,7 +341,7 @@ fn hardware_line(ctx: &SystemContext, incident: &Incident) -> String {
     let driver = crate::redact::redact(&ctx.driver);
     let pagefile = crate::redact::redact(&ctx.pagefile);
     let mut line = format!(
-        "{windows} | {cpu} | {gpu} ({driver}) | RAM {:.1}/{:.1} GiB / {pagefile}",
+        "{windows} | {cpu} | {gpu} ({driver}) | RAM {:.1}/{:.1} GiB | Pagefile: {pagefile}",
         ctx.ram_used_gib, ctx.ram_total_gib
     );
     if crate::report::incident_has_gpu_context(incident) {
@@ -459,9 +491,12 @@ pub fn render_crash_card(ctx: &SystemContext, inc: &Incident) -> Result<CardImag
             confidence_color,
         );
         y += 14.0;
-        let evidence_lines = wrap_text(&font, &evidence.join("   •   "), 11.0, CONTENT_WIDTH, 2);
-        draw_lines(&mut pixmap, &font, &evidence_lines, y, 11.0, TEXT, 15.0);
-        y += evidence_lines.len() as f32 * 15.0 + 8.0;
+        for item in &evidence {
+            let lines = wrap_text(&font, item, 11.0, CONTENT_WIDTH, 2);
+            draw_lines(&mut pixmap, &font, &lines, y, 11.0, TEXT, 15.0);
+            y += lines.len() as f32 * 15.0 + 3.0;
+        }
+        y += 5.0;
     }
 
     if !next_steps.is_empty() {
@@ -560,5 +595,38 @@ mod tests {
         inc.findings[0].next_steps = vec![long; 2];
         let card = render_crash_card(&SystemContext::default(), &inc).expect("card render");
         assert_eq!(card.rgba.len(), card.width * card.height * 4);
+    }
+
+    #[test]
+    fn two_evidence_sources_are_both_kept_and_rendered() {
+        let mut inc = incident("Game.exe");
+        inc.findings[0].source_count = 2;
+        inc.findings[0].evidence = vec![
+            format!(
+                "2026-11-25 10:00:00 | eventlog | Application Error | AppName=Game.exe {}",
+                "x".repeat(300)
+            ),
+            "2026-11-25 10:00:01 | dmp | Game.dll | User-mode minidump: 0xC0000005 at 0x1000"
+                .to_owned(),
+        ];
+
+        let evidence = redacted_evidence(&inc);
+        assert_eq!(evidence.len(), 2, "{evidence:?}");
+        assert!(evidence[0].contains("| eventlog |"), "{evidence:?}");
+        assert!(evidence[1].contains("| dmp |"), "{evidence:?}");
+
+        let card = render_crash_card(&SystemContext::default(), &inc).expect("card render");
+        assert_eq!(card.rgba.len(), card.width * card.height * 4);
+    }
+
+    #[test]
+    fn hardware_line_names_the_pagefile() {
+        let ctx = SystemContext {
+            pagefile: "13.4 GiB fixed (E:)".to_owned(),
+            ..Default::default()
+        };
+        let line = hardware_line(&ctx, &incident("Game.exe"));
+        assert!(line.contains("| Pagefile: 13.4 GiB fixed (E:)"), "{line}");
+        assert!(!line.contains("GiB / 13.4"), "{line}");
     }
 }

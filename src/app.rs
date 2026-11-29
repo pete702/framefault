@@ -865,8 +865,15 @@ impl App {
 
         for finding in &incident.findings {
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.heading(&finding.verdict);
+            // The verdict can be long (process + code + module). Let it wrap on
+            // its own line so the confidence badge and score never get pushed
+            // off the right edge of a 1080px window.
+            ui.add(
+                egui::Label::new(RichText::new(&finding.verdict).heading())
+                    .wrap_mode(egui::TextWrapMode::Wrap),
+            );
+            let sources = finding.source_count.max(1);
+            ui.horizontal_wrapped(|ui| {
                 badge(
                     ui,
                     &finding.confidence,
@@ -881,19 +888,17 @@ impl App {
                         .small()
                         .weak(),
                 );
+                ui.label(
+                    RichText::new(format!(
+                        "{} - {} independent source{} matched",
+                        finding.confidence,
+                        sources,
+                        if sources == 1 { "" } else { "s" }
+                    ))
+                    .small()
+                    .weak(),
+                );
             });
-
-            let sources = finding.source_count.max(1);
-            ui.label(
-                RichText::new(format!(
-                    "{} - {} independent source{} matched",
-                    finding.confidence,
-                    sources,
-                    if sources == 1 { "" } else { "s" }
-                ))
-                .small()
-                .weak(),
-            );
             ui.add_space(4.0);
             egui::CollapsingHeader::new("Raw Proof / Technical Details")
                 .id_salt(format!("proof-{}", finding.verdict))

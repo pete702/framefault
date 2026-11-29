@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.6.0.schema.json
+# Update PackageVersion here on release.
+PackageIdentifier: pete702.FrameFault
+PackageVersion: 0.3.1
+PackageLocale: en-US
+Publisher: pete702
+PublisherUrl: https://github.com/pete702
+PublisherSupportUrl: https://github.com/pete702/framefault/issues
+PackageName: FrameFault
+PackageUrl: https://github.com/pete702/framefault
+License: MIT
+LicenseUrl: https://github.com/pete702/framefault/blob/main/LICENSE
+Copyright: Copyright (c) pete702
+ShortDescription: Read-only, no-admin crash diagnostics for Windows apps, GPU drivers, BSODs and PC games.
+Description: FrameFault reads Event Log, WER, minidumps, kernel BSOD dumps and game logs locally and turns them into one plain-English verdict with evidence and next steps. No admin rights, no drivers, no telemetry, no uploads.
+Moniker: framefault
+Tags:
+  - crash
+  - diagnostics
+  - bsod
+  - minidump
+  - gpu
+ManifestType: locale
+ManifestVersion: 1.6.0

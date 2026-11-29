@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  MSIX template for FrameFault (Store identity placeholders).
+  Replace before packaging:
+    - Identity Name / Publisher  -> values from Partner Center
+    - Version                   -> 0.3.1.0 for this release
+    - DisplayName / PublisherDisplayName / Description
+    - Assets\*.png              -> real Store assets
+  No admin capability is requested; only the base runFullTrust capability
+  required by a packaged desktop (Win32) app.
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap rescap">
+
+  <Identity
+    Name="Pete702.FrameFault"
+    Publisher="CN=00000000-0000-0000-0000-000000000000"
+    Version="0.3.1.0"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>FrameFault</DisplayName>
+    <PublisherDisplayName>pete702</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <Description>Read-only, no-admin crash diagnostics for Windows apps, GPU drivers, BSODs and PC games.</Description>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily
+      Name="Windows.Desktop"
+      MinVersion="10.0.19041.0"
+      MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-US" />
+  </Resources>
+
+  <Applications>
+    <Application
+      Id="FrameFault"
+      Executable="framefault.exe"
+      EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="FrameFault"
+        Description="Read-only, no-admin crash diagnostics for Windows apps, GPU drivers, BSODs and PC games."
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile
+          Wide310x150Logo="Assets\Wide310x150Logo.png"
+          Square310x310Logo="Assets\Square310x310Logo.png" />
+      </uap:VisualElements>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <!-- Base capability for a full-trust packaged desktop application. -->
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

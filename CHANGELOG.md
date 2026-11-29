@@ -5,13 +5,16 @@
 ### Highlights & UI
 - **Hangs and hardware faults.** Application Hang (Event 1002) is now a primary crash anchor with a readable title (`Game.exe - Application Hang (Not Responding)`), while NVIDIA `nvlddmkm` events 13/14, storage/controller events 7/11/51/129/153 and unexpected shutdown 6008 become fallback anchors instead of disappearing.
 - Storage I/O findings stay out of GPU context: only NVIDIA GPU errors add MPO/HAGS/TDR advice, so a retried NVMe/disk operation is never mistaken for a GPU timeout.
+- **Readable verdict header.** Long verdicts now wrap on their own line; the confidence badge, score and source count stay visible at the default 1080px window width instead of being clipped on the right.
+- **Crash Card fixes.** Evidence now shows the first two distinct sources (for example eventlog + dmp/WER) and wraps each item separately, so one long proof can no longer hide the other. The hardware line labels the pagefile explicitly (`Pagefile: 13.4 GiB fixed (E:)`).
+- **Packaging templates.** `packaging/winget` contains portable-zip winget manifests and `packaging/msix` a Store `AppxManifest.xml` with identity placeholders and only the base `runFullTrust` capability.
 
 ### Accuracy & Parsers
 - Event Log queries now include 1002, 13, 14, 7, 11, 51, 129 and 6008; named `Data` fields from Application Hang (`AppName`/`AppPath`/`HangType`) are kept for correlation.
 - AppContainer ACL diagnosis now treats a Deny ACE for the same specific `S-1-15-2-<n>` SID as blocking that grant, matching Windows DACL precedence.
 
 ### Build & CI
-- Version 0.3.1, part 1 of 2: hang/storage/GPU event coverage and the remaining ACL audit fix.
+- Version 0.3.1: hang/storage/GPU event coverage, the remaining ACL audit fix, GUI/Crash Card visual fixes, and winget/MSIX packaging templates.
 
 ## [0.3.0]
 
