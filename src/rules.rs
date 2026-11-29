@@ -207,6 +207,80 @@ fn dmp_headline(signal: &crate::model::Signal) -> Option<String> {
     Some(format!("{process} - 0x{code:08X} {name} ({module})"))
 }
 
+/// Normalized identity used to merge a minidump with the matching Application
+/// Error 1000 even when their module strings differ (or one is unknown).
+#[derive(Clone, Debug)]
+pub struct CrashIdentity {
+    pub process: String,
+    pub code: u32,
+    pub module: Option<String>,
+}
+
+impl CrashIdentity {
+    pub fn group_key(&self) -> String {
+        format!("{}:0x{:08X}", self.process.to_ascii_lowercase(), self.code)
+    }
+
+    pub fn has_informative_module(&self) -> bool {
+        self.module.as_deref().is_some_and(is_informative_module)
+    }
+}
+
+fn is_informative_module(module: &str) -> bool {
+    let module = module.trim();
+    !module.is_empty() && module != "?" && !module.eq_ignore_ascii_case("unknown")
+}
+
+/// Extract the process/code pair for dmp + Event 1000 grouping. A missing
+/// process or unparseable code keeps the old verdict-string grouping.
+pub fn crash_identity(signal: &crate::model::Signal) -> Option<CrashIdentity> {
+    if signal.source == "dmp" {
+        let process = signal.get("AppName")?.trim();
+        if process.is_empty() {
+            return None;
+        }
+        let code = crate::codes::parse_exception_code(signal.get("ExceptionCode")?)?;
+        return Some(CrashIdentity {
+            process: process.to_owned(),
+            code,
+            module: signal.get("FaultingModule").map(str::to_owned),
+        });
+    }
+
+    let process = signal
+        .get("FaultingApplicationName")
+        .or_else(|| signal.get("ApplicationName"))
+        .or_else(|| signal.get("AppName"))
+        .map(str::to_owned)
+        .or_else(|| detail_field(&signal.detail, "Faulting application name:"))?
+        .trim()
+        .to_owned();
+    if process.is_empty() {
+        return None;
+    }
+    let raw_code = signal
+        .get("ExceptionCode")
+        .map(|value| {
+            if value.starts_with("0x") || value.starts_with("0X") {
+                value.to_owned()
+            } else {
+                format!("0x{value}")
+            }
+        })
+        .or_else(|| detail_field(&signal.detail, "Exception code:"))?;
+    let code = crate::codes::parse_code(&raw_code)?;
+    Some(CrashIdentity {
+        process,
+        code,
+        module: signal
+            .get("FaultingModuleName")
+            .or_else(|| signal.get("ModuleName"))
+            .or_else(|| signal.get("FaultingModule"))
+            .map(str::to_owned)
+            .or_else(|| detail_field(&signal.detail, "Faulting module name:")),
+    })
+}
+
 /// Decimal code after an explicit BugcheckCode label; `=` and `:` are valid
 /// separators in Event XML, a space in wevtutil text output.
 fn labelled_bugcheck(text: &str) -> Option<u32> {

@@ -3,7 +3,7 @@
 ## [0.2.1]
 
 ### Highlights & UI
-- A dropped user-mode `.dmp` and the matching Application Error 1000 now merge into one decoded verdict (`High - 2 independent sources matched`) with both proofs in Raw Proof, instead of two duplicate cards.
+- A dropped user-mode `.dmp` and the matching Application Error 1000 now merge into one decoded verdict (`High - 2 independent sources matched`) with both proofs in Raw Proof and the informative dmp module in the title, even when Event 1000 has no module or a different one.
 - The status bar no longer repeats the incident count: it shows `N incident(s)` when everything is visible and `Showing X / N incident(s)` when a filter hides some.
 - Watchers now also cover `%LOCALAPPDATA%\<Publisher>\<Game>\Saved\Crashes`, matching the automatic dump scan.
 - An open window re-evaluates the 7d/14d/30d window after midnight instead of keeping aged incidents cached.

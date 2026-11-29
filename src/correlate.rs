@@ -197,6 +197,8 @@ pub fn run(signals: &[Signal], ruleset: &RuleSet) -> Analysis {
 fn findings_from(signals: &[&Signal], ruleset: &RuleSet) -> Vec<Finding> {
     let mut grouped: HashMap<String, Finding> = HashMap::new();
     let mut sources: HashMap<String, HashSet<&'static str>> = HashMap::new();
+    // (is_dmp, has_informative_module) for the displayed dmp/Event 1000 verdict.
+    let mut display: HashMap<String, (bool, bool)> = HashMap::new();
 
     for signal in signals {
         for rule in &ruleset.rules {
@@ -204,8 +206,17 @@ fn findings_from(signals: &[&Signal], ruleset: &RuleSet) -> Vec<Finding> {
                 continue;
             }
             let verdict = rule.verdict_for(signal);
+            let identity = if rule.id == "dmp_crash" || rule.id == "application_error_1000" {
+                crate::rules::crash_identity(signal)
+            } else {
+                None
+            };
+            let group_key = identity
+                .as_ref()
+                .map(|identity| format!("crash:{}", identity.group_key()))
+                .unwrap_or_else(|| verdict.clone());
             sources
-                .entry(verdict.clone())
+                .entry(group_key.clone())
                 .or_default()
                 .insert(signal.source);
             let evidence = format!(
@@ -219,8 +230,8 @@ fn findings_from(signals: &[&Signal], ruleset: &RuleSet) -> Vec<Finding> {
                 )
             );
 
-            let entry = grouped.entry(verdict.clone()).or_insert_with(|| Finding {
-                verdict,
+            let entry = grouped.entry(group_key.clone()).or_insert_with(|| Finding {
+                verdict: verdict.clone(),
                 score: 0,
                 confidence: rule.confidence.clone(),
                 source_count: 0,
@@ -229,6 +240,18 @@ fn findings_from(signals: &[&Signal], ruleset: &RuleSet) -> Vec<Finding> {
                 link: rule.link.clone(),
                 note: rule.note.clone(),
             });
+            if let Some(identity) = &identity {
+                let informative = identity.has_informative_module();
+                let is_dmp = signal.source == "dmp";
+                let state = display.entry(group_key).or_insert((false, false));
+                let improve = informative && !state.1;
+                let prefer_dmp = is_dmp && informative && !state.0;
+                state.0 |= is_dmp && informative;
+                state.1 |= informative;
+                if improve || prefer_dmp {
+                    entry.verdict = verdict;
+                }
+            }
             entry.score += rule.weight;
             if !entry.evidence.contains(&evidence) {
                 entry.evidence.push(evidence);

@@ -2,7 +2,7 @@
 name = "framefault"
 version = "0.2.1"
 edition = "2021"
-description = "One crash verdict per incident — read-only, no-admin Windows app and game crash diagnostics"
+description = "Read-only, no-admin Windows app, GPU, BSOD, game and user-mode dump crash diagnostics."
 license = "MIT"
 
 [dependencies]
