@@ -51,21 +51,32 @@ pub fn analyze_with_context(root: &Path, ctx: &SystemContext) -> Analysis {
     if let Analysis::Results { incidents, .. } = &mut analysis {
         advisor::enrich_with_context(incidents, ctx);
     }
-    let mut ring_note = format!(
-        "Event Log ring buffer: {}. If the crash is older than this, absence of events is NOT evidence of absence.",
-        ctx.log_reach
+    attach_analysis_note(&mut analysis, &ruleset, &ctx.log_reach);
+    analysis
+}
+
+/// Attach the ring-buffer caveat and external-rule warnings. `Empty` keeps the
+/// note only when there is something to report: before the first scan the UI
+/// must not show a ring-buffer caveat, but a malformed external rule must never
+/// disappear just because the scan found no crash signals.
+fn attach_analysis_note(analysis: &mut Analysis, ruleset: &rules::RuleSet, log_reach: &str) {
+    let mut note = format!(
+        "Event Log ring buffer: {log_reach}. If the crash is older than this, absence of events is NOT evidence of absence."
     );
     if !ruleset.warnings.is_empty() {
-        ring_note.push_str("\nExternal rules: ");
-        ring_note.push_str(&ruleset.warnings.join("; "));
+        note.push_str("\nExternal rules: ");
+        note.push_str(&ruleset.warnings.join("; "));
     }
-    match &mut analysis {
-        Analysis::Results { note, .. } | Analysis::NoAnchor { note } => {
-            *note = Some(ring_note);
+    match analysis {
+        Analysis::Results { note: slot, .. } | Analysis::NoAnchor { note: slot } => {
+            *slot = Some(note);
         }
-        Analysis::Empty => {}
+        Analysis::Empty { note: slot } => {
+            if !ruleset.warnings.is_empty() {
+                *slot = Some(note);
+            }
+        }
     }
-    analysis
 }
 
 pub fn self_test() -> Result<(), String> {
@@ -107,4 +118,57 @@ pub fn self_test() -> Result<(), String> {
         return Err("report structure missing".to_owned());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ruleset_with(warnings: Vec<String>) -> rules::RuleSet {
+        rules::RuleSet {
+            version: 1,
+            window_sec: 15,
+            rules: Vec::new(),
+            warnings,
+        }
+    }
+
+    #[test]
+    fn external_rule_warnings_survive_an_empty_analysis() {
+        // This is the warning `rules::load` produces for a malformed external
+        // rules.toml. An empty scan must not silently drop it.
+        let ruleset = ruleset_with(vec![
+            "Ignored external rules C:\\tools\\rules.toml: invalid TOML".to_owned(),
+        ]);
+        let mut analysis = Analysis::Empty { note: None };
+
+        attach_analysis_note(&mut analysis, &ruleset, "System -> 1h | Application -> 2h");
+
+        let Analysis::Empty { note } = &analysis else {
+            panic!("expected Empty, got {analysis:?}");
+        };
+        let note = note.as_deref().expect("warning note must survive");
+        assert!(note.contains("External rules:"), "{note}");
+        assert!(note.contains("invalid TOML"), "{note}");
+
+        let md = report::markdown_with_context(&analysis, &SystemContext::default());
+        assert!(md.contains("Nothing to analyse yet."), "{md}");
+        assert!(
+            md.contains("invalid TOML"),
+            "external-rule warning missing from report: {md}"
+        );
+    }
+
+    #[test]
+    fn empty_analysis_without_warnings_has_no_note() {
+        let ruleset = ruleset_with(Vec::new());
+        let mut analysis = Analysis::Empty { note: None };
+
+        attach_analysis_note(&mut analysis, &ruleset, "System -> 1h");
+
+        assert!(
+            matches!(&analysis, Analysis::Empty { note: None }),
+            "a pre-scan Empty must not grow a ring-buffer note: {analysis:?}"
+        );
+    }
 }

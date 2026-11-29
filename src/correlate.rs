@@ -111,7 +111,7 @@ fn merged_dmp_title(signals: &[&Signal]) -> Option<String> {
 /// being dropped.
 pub fn run(signals: &[Signal], ruleset: &RuleSet) -> Analysis {
     if signals.is_empty() {
-        return Analysis::Empty;
+        return Analysis::Empty { note: None };
     }
 
     let mut primary: Vec<&Signal> = signals

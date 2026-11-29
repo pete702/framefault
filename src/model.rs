@@ -88,7 +88,7 @@ pub struct Incident {
     pub first_seen: Option<DateTime<Local>>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub enum Analysis {
     Results {
         incidents: Vec<Incident>,
@@ -98,8 +98,16 @@ pub enum Analysis {
         /// Ring-buffer caveat, set by analyze_with_context.
         note: Option<String>,
     },
-    #[default]
-    Empty,
+    Empty {
+        /// External-rule warnings, kept even when there is nothing to analyse.
+        note: Option<String>,
+    },
+}
+
+impl Default for Analysis {
+    fn default() -> Self {
+        Self::Empty { note: None }
+    }
 }
 
 #[derive(Clone, Debug)]

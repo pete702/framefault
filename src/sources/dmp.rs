@@ -452,8 +452,18 @@ fn read_driver_name(
     if chars == 0 || chars > 500 {
         return None;
     }
-    let bytes = read_at(file, name_offset + 4, chars * 2)?;
-    if bytes.len() < chars * 2 {
+    // The whole UTF-16 name, including its length prefix, must stay inside the
+    // declared string pool. A truncated/corrupt dump must not borrow bytes from
+    // the driver list or any other structure and report them as a driver name.
+    let byte_len = chars.checked_mul(2)?;
+    let name_end = name_offset
+        .checked_add(4)?
+        .checked_add(u64::try_from(byte_len).ok()?)?;
+    if name_end > pool_end {
+        return None;
+    }
+    let bytes = read_at(file, name_offset + 4, byte_len)?;
+    if bytes.len() < byte_len {
         return None;
     }
     let units: Vec<u16> = bytes
@@ -870,5 +880,30 @@ mod tests {
         let headline = bsod_rule.verdict_for(&signal);
         assert!(headline.contains("nvlddmkm.sys"), "headline: {headline}");
         assert!(headline.contains("0x00000116"), "headline: {headline}");
+    }
+
+    #[test]
+    fn truncated_string_pool_never_yields_a_garbage_driver_name() {
+        // The driver entry points into the string pool, but the declared pool
+        // ends before the UTF-16 name does. Borrowing the bytes that follow the
+        // pool would leak the driver list into the displayed faulting driver.
+        let mut fixture = synthetic_triage();
+        write_kernel_u32(&mut fixture, TRIAGE_OFFSET + 0x3c, 8);
+        write_kernel_u32(&mut fixture, TRIAGE_STRING_POOL, 100);
+
+        let path = unique_temp_path("truncated-pool.dmp");
+        fs::write(&path, fixture).expect("write truncated triage fixture");
+        let signal = parse_dump(&path, true).expect("explicit triage dump");
+        let _ = fs::remove_file(&path);
+
+        assert_eq!(signal.get("Kind"), Some("kernel_bsod"));
+        assert_eq!(signal.get("DumpType"), Some("Triage"));
+        assert_eq!(signal.get("BugcheckCode"), Some("0x00000116"));
+        assert_eq!(signal.get("FaultingModule"), None);
+        assert!(
+            !signal.detail.contains("nvlddmkm.sys"),
+            "out-of-pool bytes were reported as a driver: {}",
+            signal.detail
+        );
     }
 }

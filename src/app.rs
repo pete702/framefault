@@ -308,7 +308,7 @@ impl App {
             // Real context arrives from the background scan; no registry/Event
             // Log reads on the UI thread while the window opens.
             ctx: SystemContext::default(),
-            analysis: Analysis::Empty,
+            analysis: Analysis::Empty { note: None },
             selected: 0,
             days: Some(7),
             path: None,
@@ -598,7 +598,7 @@ impl App {
     fn current_note(&self) -> Option<&str> {
         match &self.analysis {
             Analysis::Results { note, .. } | Analysis::NoAnchor { note } => note.as_deref(),
-            Analysis::Empty => None,
+            Analysis::Empty { note } => note.as_deref(),
         }
     }
 
@@ -814,11 +814,14 @@ impl App {
                 }
                 return;
             }
-            Analysis::Empty => {
+            Analysis::Empty { note } => {
                 if self.path.is_some() {
                     ui.heading("No incidents found in scanned logs");
                 } else {
                     ui.label("Waiting for a crash artifact ...");
+                }
+                if let Some(note) = note {
+                    ui.label(RichText::new(note.as_str()).small().weak());
                 }
                 return;
             }
@@ -1148,7 +1151,7 @@ mod tests {
     fn idle_app() -> App {
         App {
             ctx: SystemContext::default(),
-            analysis: Analysis::Empty,
+            analysis: Analysis::Empty { note: None },
             selected: 0,
             days: Some(7),
             path: None,
@@ -1173,6 +1176,15 @@ mod tests {
             cache_dirty: true,
             last_refresh_date: Local::now().date_naive(),
         }
+    }
+
+    #[test]
+    fn empty_analysis_note_is_visible() {
+        let mut app = idle_app();
+        app.analysis = Analysis::Empty {
+            note: Some("External rules: invalid TOML".to_owned()),
+        };
+        assert_eq!(app.current_note(), Some("External rules: invalid TOML"));
     }
 
     #[test]
@@ -1277,7 +1289,7 @@ mod tests {
 
         // Suppress the automatic replay so this unit test spawns no thread.
         app.rescan_queued = false;
-        app.finish_scan(Analysis::Empty, SystemContext::default());
+        app.finish_scan(Analysis::Empty { note: None }, SystemContext::default());
         assert_eq!(
             app.path,
             Some(PathBuf::from("old-root")),

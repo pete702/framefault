@@ -279,7 +279,12 @@ fn markdown_without_context(analysis: &Analysis) -> String {
                 out.push_str(&format!("> {}\n\n", crate::redact::redact(note)));
             }
         }
-        Analysis::Empty => out.push_str("Nothing to analyse yet.\n"),
+        Analysis::Empty { note } => {
+            out.push_str("Nothing to analyse yet.\n");
+            if let Some(note) = note {
+                out.push_str(&format!("> {}\n\n", crate::redact::redact(note)));
+            }
+        }
     }
     out.push_str(&format!(
         "---\nGenerated locally by FrameFault v{} (https://github.com/pete702/framefault) - Read-only | 0 Admin | No Drivers.\n",
