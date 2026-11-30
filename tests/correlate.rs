@@ -1617,3 +1617,47 @@ fn event_6008_outranks_an_info_red_giant_app_crash_title() {
         incident.findings
     );
 }
+
+#[test]
+fn decoded_kernel_power_41_bsod_outranks_event_6008() {
+    let ruleset = framefault::rules::load();
+    let now = Local::now();
+
+    let mut power = Signal::new("eventlog", now);
+    power.provider = "Microsoft-Windows-Kernel-Power".to_owned();
+    power.event_id = Some(41);
+    power
+        .fields
+        .insert("channel".to_owned(), "System".to_owned());
+    power.detail = "BugcheckCode=159\n".to_owned();
+
+    let mut shutdown = Signal::new("eventlog", now);
+    shutdown.provider = "EventLog".to_owned();
+    shutdown.event_id = Some(6008);
+    shutdown
+        .fields
+        .insert("channel".to_owned(), "System".to_owned());
+    shutdown.detail = "Data[0]=12:00:00\nData[1]=30.11.2026\n".to_owned();
+
+    let analysis = framefault::correlate::run(&[shutdown, power], &ruleset);
+    let Analysis::Results { incidents, .. } = &analysis else {
+        panic!("expected an incident, got {analysis:?}");
+    };
+    assert_eq!(incidents.len(), 1);
+    let incident = &incidents[0];
+    assert!(
+        incident.findings[0].verdict.contains("BSOD 0x0000009F"),
+        "decoded BSOD must be the first finding: {:#?}",
+        incident.findings
+    );
+    assert!(
+        incident.title.contains("BSOD 0x0000009F"),
+        "decoded BSOD must own the title: {}",
+        incident.title
+    );
+    assert!(
+        !incident.title.contains("Unexpected shutdown"),
+        "generic Event 6008 stole the title: {}",
+        incident.title
+    );
+}

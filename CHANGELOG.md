@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.4]
+
+- **Decoded BSOD wins over a generic 6008.** A Kernel-Power 41 with a non-zero `BugcheckCode` now adds a fixed +20 to its finding (once per finding, so duplicate 41 events cannot inflate it), making `BSOD 0x...` outrank `Unexpected shutdown (Event 6008)` and own the incident title. Code 0 keeps weight 10.
+- **Reliable drive test.** The ACL test now checks `%SystemRoot%`/`%SystemDrive%` and only asserts the current directory when its drive is not `DRIVE_REMOTE`.
+- **Glyph metrics match rendering.** Crash Card `text_width()` and `draw_text()` share one `glyph_advance()` helper that returns `None` for glyphs missing from the font, so wrapping and badge width match the rendered width for CJK/emoji.
+- Version 0.3.4.
+
 ## [0.3.3]
 
 - **AppContainer ACL detector restored.** The drive-root string passed to `GetDriveTypeW` was missing the colon (`"L\"` instead of `"L:\"`), so every drive looked like `DRIVE_NO_ROOT_DIR` and the ACL check returned early. The root path is fixed, mapped `DRIVE_REMOTE` drives stay rejected, and a real-path regression test now calls `is_local_drive` on the current drive.

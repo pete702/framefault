@@ -212,21 +212,26 @@ fn drive_root(letter: u8) -> [u16; 4] {
     [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0]
 }
 
-/// Resolve the drive root (`C:\`) and ask Windows for its type.
+/// Windows drive type of the root of `dir` (`C:\`), if resolvable.
 #[cfg(windows)]
-fn is_local_drive(dir: &Path) -> bool {
+fn drive_type(dir: &Path) -> Option<u32> {
     use windows::core::PCWSTR;
     use windows::Win32::Storage::FileSystem::GetDriveTypeW;
 
     let Some(Component::Prefix(prefix)) = dir.components().next() else {
-        return false;
+        return None;
     };
     let Prefix::Disk(letter) = prefix.kind() else {
-        return false;
+        return None;
     };
     let root = drive_root(letter);
-    let drive_type = unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) };
-    drive_type_allowed(drive_type)
+    Some(unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) })
+}
+
+/// True only for a local fixed/removable drive root.
+#[cfg(windows)]
+fn is_local_drive(dir: &Path) -> bool {
+    drive_type(dir).is_some_and(drive_type_allowed)
 }
 
 #[cfg(windows)]
@@ -679,18 +684,38 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn is_local_drive_accepts_the_current_local_drive() {
+    fn is_local_drive_accepts_the_system_drive() {
         // Regression guard: GetDriveTypeW needs "C:\", never "C\".
         assert_eq!(
             drive_root(b'C'),
             [u16::from(b'C'), u16::from(b':'), u16::from(b'\\'), 0]
         );
 
-        let cwd = std::env::current_dir().expect("current directory");
+        // The Windows system drive is always local, even when the tests
+        // themselves are started from a mapped network drive.
+        let system_root = std::env::var_os("SystemRoot")
+            .or_else(|| std::env::var_os("SystemDrive"))
+            .map(PathBuf::from)
+            .expect("SystemRoot/SystemDrive");
         assert!(
-            is_local_drive(&cwd),
-            "the current local drive must pass GetDriveTypeW: {}",
-            cwd.display()
+            is_local_drive(&system_root),
+            "the Windows system drive must be local: {}",
+            system_root.display()
         );
+
+        // current_dir() may be a mapped drive: only assert what its type says.
+        if let Ok(cwd) = std::env::current_dir() {
+            match drive_type(&cwd) {
+                Some(4) => assert!(
+                    !is_local_drive(&cwd),
+                    "DRIVE_REMOTE must be rejected: {}",
+                    cwd.display()
+                ),
+                Some(kind) if drive_type_allowed(kind) => {
+                    assert!(is_local_drive(&cwd), "{}", cwd.display())
+                }
+                _ => {}
+            }
+        }
     }
 }

@@ -97,10 +97,19 @@ fn load_font() -> Result<Font, String> {
     ))
 }
 
+/// Advance width of a glyph the loaded font can actually draw. Missing glyphs
+/// return `None`, so measuring and drawing skip exactly the same characters.
+fn glyph_advance(font: &Font, ch: char, size: f32) -> Option<f32> {
+    if font.lookup_glyph_index(ch) == 0 {
+        return None;
+    }
+    Some(font.metrics(ch, size).advance_width)
+}
+
 fn text_width(font: &Font, text: &str, size: f32) -> f32 {
     sanitize_invisible(text)
         .chars()
-        .map(|ch| font.metrics(ch, size).advance_width)
+        .filter_map(|ch| glyph_advance(font, ch, size))
         .sum()
 }
 
@@ -141,7 +150,9 @@ fn wrap_text(font: &Font, text: &str, size: f32, max_width: f32, max_lines: usiz
             let mut chunk = String::new();
             let mut chunk_width = 0.0;
             for ch in word.chars() {
-                let ch_width = font.metrics(ch, size).advance_width;
+                let Some(ch_width) = glyph_advance(font, ch, size) else {
+                    continue;
+                };
                 if !chunk.is_empty() && chunk_width + ch_width > max_width {
                     lines.push(std::mem::take(&mut chunk));
                     chunk_width = 0.0;
@@ -181,13 +192,6 @@ fn blend_pixel(pixmap: &mut Pixmap, x: i32, y: i32, color: Rgba) {
     data[index + 3] = 255;
 }
 
-/// A glyph is drawable only when the loaded font actually contains it.
-/// fontdue otherwise paints the `.notdef` box (or a slash) for every missing
-/// character, which looks like a corrupted card.
-fn glyph_is_drawable(font: &Font, ch: char) -> bool {
-    !ch.is_whitespace() && font.lookup_glyph_index(ch) != 0
-}
-
 fn draw_text(
     pixmap: &mut Pixmap,
     font: &Font,
@@ -199,12 +203,12 @@ fn draw_text(
 ) {
     let mut pen = x;
     for ch in sanitize_invisible(text).chars() {
-        if ch.is_whitespace() {
-            pen += font.metrics(ch, size).advance_width;
-            continue;
-        }
-        if !glyph_is_drawable(font, ch) {
+        let Some(advance) = glyph_advance(font, ch, size) else {
             // Never draw a `.notdef` box: skip tofu and keep the rest intact.
+            continue;
+        };
+        if ch.is_whitespace() {
+            pen += advance;
             continue;
         }
         let (metrics, bitmap) = font.rasterize(ch, size);
@@ -230,7 +234,7 @@ fn draw_text(
                 }
             }
         }
-        pen += metrics.advance_width;
+        pen += advance;
     }
 }
 
@@ -649,8 +653,8 @@ mod tests {
     fn invisible_and_missing_glyphs_never_draw_notdef() {
         let font = load_font().expect("system font");
         assert_eq!(sanitize_invisible("A\u{200E}B"), "AB");
-        assert!(glyph_is_drawable(&font, 'A'));
-        assert!(!glyph_is_drawable(&font, '\u{10FFFF}'));
+        assert!(glyph_advance(&font, 'A', 24.0).is_some());
+        assert!(glyph_advance(&font, '\u{10FFFF}', 24.0).is_none());
 
         let render = |text: &str| {
             let mut pixmap = Pixmap::new(WIDTH as u32, HEIGHT as u32).expect("pixmap");
@@ -662,6 +666,28 @@ mod tests {
             render("AB"),
             render("A\u{200E}\u{10FFFF}B"),
             "invisible/missing glyphs must leave no .notdef pixels"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn text_width_ignores_glyphs_missing_from_the_font() {
+        let font = load_font().expect("system font");
+        let missing = ['\u{1F600}', '\u{10FFFF}']
+            .into_iter()
+            .find(|ch| glyph_advance(&font, *ch, 24.0).is_none())
+            .expect("font unexpectedly provides every probe glyph");
+
+        let plain = "AB";
+        let dirty = format!("A{missing}B");
+        assert_eq!(
+            text_width(&font, plain, 24.0),
+            text_width(&font, &dirty, 24.0),
+            "measurement and drawing must skip the same missing glyph"
+        );
+        assert!(
+            text_width(&font, "ABC", 24.0) > text_width(&font, plain, 24.0),
+            "a real glyph must still add width"
         );
     }
 }

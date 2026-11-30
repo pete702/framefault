@@ -189,7 +189,20 @@ pub fn run(signals: &[Signal], ruleset: &RuleSet) -> Analysis {
                 crate::rules::headline(signal).or_else(|| crate::rules::bugcheck_headline(signal))
             })
         });
-        let title = if is_fallback {
+        // A decoded Kernel-Power 41 BSOD keeps its stop-code headline even
+        // when a generic Event 6008 sits in the same window.
+        let decoded_power_bsod = nearby.iter().find_map(|signal| {
+            if signal.event_id == Some(41)
+                && crate::rules::bugcheck_code(signal).is_some_and(|code| code != 0)
+            {
+                crate::rules::bugcheck_headline(signal)
+            } else {
+                None
+            }
+        });
+        let title = if decoded_power_bsod.as_deref() == Some(first_verdict.as_str()) {
+            decoded_power_bsod.unwrap_or(first_verdict)
+        } else if is_fallback {
             // A fallback group is anchored by a system event, so the ranked
             // verdict is already the right title (never a nearby Winlogon).
             first_verdict
@@ -229,6 +242,9 @@ fn findings_from(signals: &[&Signal], ruleset: &RuleSet) -> Vec<(Finding, bool)>
     // Group keys that describe the crashing process itself (not a companion
     // event). The title selector uses this to avoid losing the process name.
     let mut process_findings: HashMap<String, bool> = HashMap::new();
+    // A non-zero Kernel-Power 41 bugcheck earns a one-time score bonus per
+    // finding, so duplicate 41 events cannot inflate it repeatedly.
+    let mut bsod_bonus: HashSet<String> = HashSet::new();
 
     for signal in signals {
         for rule in &ruleset.rules {
@@ -286,7 +302,7 @@ fn findings_from(signals: &[&Signal], ruleset: &RuleSet) -> Vec<(Finding, bool)>
             if let Some(identity) = &identity {
                 let informative = identity.has_informative_module();
                 let is_dmp = signal.source == "dmp";
-                let state = display.entry(group_key).or_insert((false, false));
+                let state = display.entry(group_key.clone()).or_insert((false, false));
                 let improve = informative && !state.1;
                 let prefer_dmp = is_dmp && informative && !state.0;
                 state.0 |= is_dmp && informative;
@@ -296,6 +312,13 @@ fn findings_from(signals: &[&Signal], ruleset: &RuleSet) -> Vec<(Finding, bool)>
                 }
             }
             entry.score += rule.weight;
+            let power_bsod = (rule.id == "kernel_power_41" || signal.event_id == Some(41))
+                && crate::rules::bugcheck_code(signal).is_some_and(|code| code != 0);
+            if power_bsod && bsod_bonus.insert(group_key.clone()) {
+                // A real decoded BSOD must outrank the generic Event 6008
+                // (weight 20): 10 + 20 = 30.
+                entry.score += 20;
+            }
             if !entry.evidence.contains(&evidence) {
                 entry.evidence.push(evidence);
             }
