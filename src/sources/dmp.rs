@@ -2,7 +2,9 @@
 //!
 //! Only the exception record and module paths are read. Stack/heap memory,
 //! environment blocks and in-memory strings are never touched, and no
-//! symbols/PDB files are fetched. Kernel `PAGEDU64` dumps are out of scope.
+//! symbols/PDB files are fetched. Explicitly dropped 64-bit `PAGEDU64` kernel
+//! dumps (Triage, Full, Kernel and Bitmap) are also decoded read-only; automatic
+//! scans never pick them up.
 
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -402,6 +404,11 @@ fn triage_exception_rip(file: &mut File, triage: &[u8]) -> Option<u64> {
     (address != 0).then_some(address)
 }
 
+/// `DriverNameOffset` in a real Windows 11 Triage dump is an absolute file
+/// offset into the string pool (verified on a live dump: entries pointed at
+/// 0x18618/0x18638 with `StringPoolOffset` 0x18618), not a pool-relative
+/// index. `read_driver_name` therefore validates the offset against the
+/// absolute pool range.
 fn triage_driver_for_rip(file: &mut File, triage: &[u8], rip: u64) -> Option<String> {
     let driver_list = read_u32(triage, 0x30)? as u64;
     let driver_count = (read_u32(triage, 0x34)? as usize).min(4096);

@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.3.2]
+
+### Security & privacy
+- **Local-only ACL reads.** AppContainer ACL checks accept only local absolute drive paths (`C:\...`); UNC, `\\?\`, device and relative paths are rejected. On Windows the drive root is checked with `GetDriveTypeW`, and only `DRIVE_FIXED`/`DRIVE_REMOVABLE` are allowed, so a mapped `Z:\` share (`DRIVE_REMOTE`) can never open an SMB session or leak NTLM during a scan.
+- `is_safe_link()` rejects control characters, whitespace and non-ASCII URLs, not just non-http(s) schemes.
+
+### Accuracy & parsers
+- **Provider-scoped Event Log queries.** `Application` is queried for `Application Error 1000` / `Application Hang 1002` only, and `System` IDs keep their real providers (EventLog 6008, WHEA 17/18/19, nvlddmkm 13/14/153, AMD/Intel 153/4101, storage 7/11/51/129/153). Winlogon 1002 and Wininit/Kernel-General noise no longer enter the scan; exported `.evtx` uses the combined filter.
+- **Strict bugcheck decoding.** Only BugCheck 1001, Kernel-Power 41 and kernel dumps with an explicit `BugcheckCode` may produce a BSOD verdict; storage block addresses such as `0x9b6c04` are never read as stop codes.
+- `INHERIT_ONLY` ACEs are ignored for the folder itself (they apply to child objects only).
+- Triage `DriverNameOffset` was verified against a real Windows 11 dump: it is an absolute file offset into the string pool (entries at 0x18618/0x18638 with the pool at 0x18618), matching the existing reader and synthetic fixture.
+
+### Verdicts & UI
+- **Ranked findings.** Findings sort High > Medium > Info, then by score and verdict. A Medium/High companion event (6008, storage, WHEA, TDR, BSOD) owns the incident title, while a process crash/hang keeps its merged dmp/Event 1000/hang headline; a low-value Info app crash can no longer steal the title.
+- Event 6008 weight is 20 (was 10).
+- Human titles: `{app} - Application Hang (Not Responding)` (`AppName`, `ExePath` basename or `Data[0]`), `Unexpected shutdown at {time} {date} (Event 6008)`, `Storage I/O fault on {device} (check drive/cable)` and `NVIDIA GPU error (nvlddmkm Event {id})`.
+- **Crash Card glyph safety.** Invisible/bidi marks are stripped before text metrics and rasterization, and characters missing from the loaded font are skipped instead of drawing `.notdef` boxes.
+- Markdown reports number Next steps `1.`, `2.`, `3.`.
+
+### Cleanup
+- `sanitize_invisible()` also strips U+00AD, U+061C, U+180E and U+2060–U+2064.
+- `combined_xpath()` is compiled only with the `evtx` feature, so the default build has no dead-code warning.
+
+### Build & CI
+- Version 0.3.2, final 3/3 step.
+
 ## [0.3.1]
 
 ### Highlights & UI

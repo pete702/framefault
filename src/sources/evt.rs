@@ -38,6 +38,7 @@ fn system_xpath() -> String {
 /// Combined query for an exported `.evtx` file, which is not tied to one
 /// channel name. It keeps only the same provider-scoped events, so Wininit,
 /// Kernel-General and Winlogon noise never reaches the file scan.
+#[cfg(feature = "evtx")]
 fn combined_xpath() -> String {
     format!("*[System[({APPLICATION_FILTER}) or ({SYSTEM_FILTER})]]")
 }
@@ -372,9 +373,13 @@ pub fn sanitize_invisible(text: &str) -> String {
         .filter(|ch| {
             !matches!(
                 *ch,
-                '\u{200B}'..='\u{200F}'
+                '\u{00AD}'
+                    | '\u{061C}'
+                    | '\u{180E}'
+                    | '\u{200B}'..='\u{200F}'
                     | '\u{FEFF}'
                     | '\u{202A}'..='\u{202E}'
+                    | '\u{2060}'..='\u{2064}'
                     | '\u{2066}'..='\u{2069}'
             )
         })
@@ -782,14 +787,34 @@ mod tests {
         assert!(application.contains("EventID=1002"));
         assert!(!application.contains("EventID=6008"));
 
-        let combined = combined_xpath();
-        assert!(combined.contains("Application Error"));
-        assert!(combined.contains("iaStorAC"));
-        for noise in ["Wininit", "Kernel-General", "Winlogon"] {
-            assert!(
-                !combined.contains(noise),
-                "noise provider in XPath: {noise}"
-            );
+        #[cfg(feature = "evtx")]
+        {
+            let combined = combined_xpath();
+            assert!(combined.contains("Application Error"));
+            assert!(combined.contains("iaStorAC"));
+            for noise in ["Wininit", "Kernel-General", "Winlogon"] {
+                assert!(
+                    !combined.contains(noise),
+                    "noise provider in XPath: {noise}"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn arabic_letter_mark_and_word_joiner_are_removed() {
+        let dirty = "A\u{061C}B\u{2060}C\u{2061}\u{2062}\u{2063}\u{2064}D";
+        assert_eq!(sanitize_invisible(dirty), "ABCD");
+        assert!(!sanitize_invisible(dirty).chars().any(|ch| matches!(
+            ch,
+            '\u{00AD}'
+                | '\u{061C}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{FEFF}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+        )));
     }
 }

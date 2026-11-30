@@ -192,6 +192,37 @@ pub fn crash_acl_signals(signals: &[Signal]) -> Vec<Signal> {
     out
 }
 
+/// Windows drive types relevant to a read-only local scan.
+#[cfg(windows)]
+const DRIVE_REMOVABLE: u32 = 2;
+#[cfg(windows)]
+const DRIVE_FIXED: u32 = 3;
+
+/// Only local media may be inspected. `DRIVE_REMOTE` (4) is a mapped network
+/// drive such as `Z:\ -> \\server\share`: opening its DACL starts an SMB
+/// session and can leak NTLM credentials, so it must be rejected.
+#[cfg(windows)]
+fn drive_type_allowed(drive_type: u32) -> bool {
+    matches!(drive_type, DRIVE_FIXED | DRIVE_REMOVABLE)
+}
+
+/// Resolve the drive root (`C:\`) and ask Windows for its type.
+#[cfg(windows)]
+fn is_local_drive(dir: &Path) -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+
+    let Some(Component::Prefix(prefix)) = dir.components().next() else {
+        return false;
+    };
+    let Prefix::Disk(letter) = prefix.kind() else {
+        return false;
+    };
+    let root = [u16::from(letter), u16::from(b'\\'), 0];
+    let drive_type = unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) };
+    drive_type_allowed(drive_type)
+}
+
 #[cfg(windows)]
 pub fn check_missing_app_packages_acl(dir: &Path) -> bool {
     use std::os::windows::ffi::OsStrExt;
@@ -203,6 +234,10 @@ pub fn check_missing_app_packages_acl(dir: &Path) -> bool {
         AclSizeInformation, GetAce, GetAclInformation, GetSecurityDescriptorDacl, ACL,
         ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
     };
+
+    if !is_local_drive(dir) {
+        return false;
+    }
 
     let wide: Vec<u16> = dir
         .as_os_str()
@@ -617,5 +652,22 @@ mod tests {
         assert_eq!(deny.flags, 0);
         assert_eq!(deny.sid, "S-1-5-18");
         drop(deny_bytes);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_local_fixed_or_removable_drives_are_inspected() {
+        assert!(drive_type_allowed(DRIVE_FIXED));
+        assert!(drive_type_allowed(DRIVE_REMOVABLE));
+        assert!(
+            !drive_type_allowed(4),
+            "DRIVE_REMOTE (mapped network drive) must be rejected"
+        );
+        for other in [0u32, 1, 5, 6] {
+            assert!(
+                !drive_type_allowed(other),
+                "drive type {other} must be rejected"
+            );
+        }
     }
 }
