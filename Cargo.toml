@@ -1,6 +1,6 @@
 [package]
 name = "framefault"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2021"
 description = "Read-only, no-admin Windows app, GPU, BSOD, game and user-mode dump crash diagnostics."
 license = "MIT"

@@ -206,6 +206,12 @@ fn drive_type_allowed(drive_type: u32) -> bool {
     matches!(drive_type, DRIVE_FIXED | DRIVE_REMOVABLE)
 }
 
+/// Resolve the drive root (`C:\`).
+#[cfg(windows)]
+fn drive_root(letter: u8) -> [u16; 4] {
+    [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0]
+}
+
 /// Resolve the drive root (`C:\`) and ask Windows for its type.
 #[cfg(windows)]
 fn is_local_drive(dir: &Path) -> bool {
@@ -218,7 +224,7 @@ fn is_local_drive(dir: &Path) -> bool {
     let Prefix::Disk(letter) = prefix.kind() else {
         return false;
     };
-    let root = [u16::from(letter), u16::from(b'\\'), 0];
+    let root = drive_root(letter);
     let drive_type = unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) };
     drive_type_allowed(drive_type)
 }
@@ -669,5 +675,22 @@ mod tests {
                 "drive type {other} must be rejected"
             );
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn is_local_drive_accepts_the_current_local_drive() {
+        // Regression guard: GetDriveTypeW needs "C:\", never "C\".
+        assert_eq!(
+            drive_root(b'C'),
+            [u16::from(b'C'), u16::from(b':'), u16::from(b'\\'), 0]
+        );
+
+        let cwd = std::env::current_dir().expect("current directory");
+        assert!(
+            is_local_drive(&cwd),
+            "the current local drive must pass GetDriveTypeW: {}",
+            cwd.display()
+        );
     }
 }

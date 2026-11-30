@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.3]
+
+- **AppContainer ACL detector restored.** The drive-root string passed to `GetDriveTypeW` was missing the colon (`"L\"` instead of `"L:\"`), so every drive looked like `DRIVE_NO_ROOT_DIR` and the ACL check returned early. The root path is fixed, mapped `DRIVE_REMOTE` drives stay rejected, and a real-path regression test now calls `is_local_drive` on the current drive.
+- Version 0.3.3.
+
 ## [0.3.2]
 
 ### Security & privacy
