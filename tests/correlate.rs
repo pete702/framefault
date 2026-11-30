@@ -1473,8 +1473,13 @@ fn nvlddmkm_event_14_is_a_high_gpu_fault() {
     let finding = incidents[0]
         .findings
         .iter()
-        .find(|finding| finding.verdict.contains("NVIDIA GPU driver error"))
+        .find(|finding| finding.verdict.contains("NVIDIA GPU error"))
         .unwrap_or_else(|| panic!("GPU finding missing: {:#?}", incidents[0]));
+    assert!(
+        finding.verdict.contains("Event 14"),
+        "event id missing from the NVIDIA title: {}",
+        finding.verdict
+    );
     assert_eq!(finding.confidence, "High");
     assert!(
         framefault::report::incident_has_gpu_context(&incidents[0]),
@@ -1544,5 +1549,71 @@ fn winlogon_1002_next_to_storage_153_is_not_a_primary_anchor_and_has_no_bsod() {
     assert!(
         !md.contains("BSOD 0x009B6C04"),
         "fake BSOD leaked into the report: {md}"
+    );
+}
+
+#[test]
+fn event_6008_outranks_an_info_red_giant_app_crash_title() {
+    let ruleset = framefault::rules::load();
+    let now = Local::now();
+
+    let mut app_crash = Signal::new("eventlog", now);
+    app_crash.provider = "Application Error".to_owned();
+    app_crash.event_id = Some(1000);
+    app_crash
+        .fields
+        .insert("channel".to_owned(), "Application".to_owned());
+    app_crash.fields.insert(
+        "FaultingApplicationName".to_owned(),
+        "Red Giant Service.exe".to_owned(),
+    );
+    app_crash.fields.insert(
+        "FaultingModuleName".to_owned(),
+        "RedGiantService.dll".to_owned(),
+    );
+    app_crash
+        .fields
+        .insert("ExceptionCode".to_owned(), "c0000005".to_owned());
+    app_crash.detail = "Faulting application name: Red Giant Service.exe\n".to_owned();
+
+    let mut shutdown = Signal::new("eventlog", now);
+    shutdown.provider = "EventLog".to_owned();
+    shutdown.event_id = Some(6008);
+    shutdown
+        .fields
+        .insert("channel".to_owned(), "System".to_owned());
+    shutdown.detail = "Data[0]=12:00:00\nData[1]=30.11.2026\n".to_owned();
+
+    let analysis = framefault::correlate::run(&[app_crash, shutdown], &ruleset);
+    let Analysis::Results { incidents, .. } = &analysis else {
+        panic!("expected a primary crash window, got {analysis:?}");
+    };
+    assert_eq!(incidents.len(), 1);
+    let incident = &incidents[0];
+
+    let first = &incident.findings[0];
+    assert_eq!(
+        first.verdict, "Unexpected shutdown at 12:00:00 30.11.2026 (Event 6008)",
+        "Event 6008 must be the first finding: {:#?}",
+        incident.findings
+    );
+    assert_eq!(first.confidence, "Medium");
+    assert_eq!(
+        incident.title, first.verdict,
+        "Medium 6008 must own the incident title"
+    );
+    assert!(
+        !incident.title.contains("Red Giant"),
+        "an Info app crash stole the title: {}",
+        incident.title
+    );
+    assert!(
+        incident
+            .findings
+            .iter()
+            .skip(1)
+            .any(|finding| finding.verdict.contains("Red Giant Service.exe")),
+        "the app crash finding must still be present: {:#?}",
+        incident.findings
     );
 }

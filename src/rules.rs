@@ -151,8 +151,58 @@ impl Rule {
         if self.id == "bugcheck_1001" {
             return bugcheck_headline(signal).unwrap_or_else(|| self.verdict.clone());
         }
+        if self.id == "unexpected_shutdown_6008" {
+            // Classic EventLog 6008 stores the shutdown time and date in two
+            // unnamed <Data> elements (parsed as Data[0]/Data[1]).
+            if let (Some(time), Some(date)) = (
+                detail_data_value(&signal.detail, 0),
+                detail_data_value(&signal.detail, 1),
+            ) {
+                return format!("Unexpected shutdown at {time} {date} (Event 6008)");
+            }
+            return self.verdict.clone();
+        }
+        if self.id == "storage_io_fault" {
+            if let Some(device) = detail_data_value(&signal.detail, 0) {
+                return format!("Storage I/O fault on {device} (check drive/cable)");
+            }
+            return self.verdict.clone();
+        }
+        if self.id == "nvidia_gpu_err_13_14" {
+            if let Some(id) = signal.event_id {
+                return format!("NVIDIA GPU error (nvlddmkm Event {id})");
+            }
+            return self.verdict.clone();
+        }
         self.verdict.clone()
     }
+}
+
+/// Unnamed `<Data>` fields arrive from `evt::parse_xml` as `Data[N]=value`
+/// lines. Invisible bidi/zero-width marks are stripped before the value is
+/// used in a human title.
+fn detail_data_value(detail: &str, index: usize) -> Option<String> {
+    let prefix = format!("Data[{index}]=");
+    detail.lines().find_map(|line| {
+        let value = line.trim().strip_prefix(&prefix)?;
+        let value = crate::sources::evt::sanitize_invisible(value)
+            .trim()
+            .to_owned();
+        (!value.is_empty()).then_some(value)
+    })
+}
+
+/// File name of an app path, the part a user recognises in a hang title.
+fn app_basename(raw: &str) -> Option<String> {
+    let raw = raw.trim().trim_matches('"');
+    if raw.is_empty() {
+        return None;
+    }
+    let name = std::path::Path::new(raw)
+        .file_name()?
+        .to_string_lossy()
+        .into_owned();
+    (!name.is_empty()).then_some(name)
 }
 
 fn detail_field(detail: &str, label: &str) -> Option<String> {
@@ -173,9 +223,12 @@ pub fn headline(signal: &crate::model::Signal) -> Option<String> {
     if signal.event_id == Some(1002) {
         let app = signal
             .get("AppName")
-            .or_else(|| signal.get("FaultingApplicationName"))
-            .map(str::trim)
-            .filter(|app| !app.is_empty())?;
+            .map(|app| crate::sources::evt::sanitize_invisible(app.trim()))
+            .filter(|app| !app.is_empty())
+            .or_else(|| signal.get("ExePath").and_then(app_basename))
+            .or_else(|| {
+                detail_data_value(&signal.detail, 0).and_then(|value| app_basename(&value))
+            })?;
         return Some(format!("{app} - Application Hang (Not Responding)"));
     }
     let app = signal

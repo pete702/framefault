@@ -9,6 +9,7 @@ use fontdue::{Font, FontSettings};
 use tiny_skia::{Color, Paint, Pixmap, Rect, Transform};
 
 use crate::model::{Incident, SystemContext};
+use crate::sources::evt::sanitize_invisible;
 
 const WIDTH: usize = 760;
 const HEIGHT: usize = 460;
@@ -97,7 +98,8 @@ fn load_font() -> Result<Font, String> {
 }
 
 fn text_width(font: &Font, text: &str, size: f32) -> f32 {
-    text.chars()
+    sanitize_invisible(text)
+        .chars()
         .map(|ch| font.metrics(ch, size).advance_width)
         .sum()
 }
@@ -106,6 +108,7 @@ fn wrap_text(font: &Font, text: &str, size: f32, max_width: f32, max_lines: usiz
     if max_lines == 0 {
         return Vec::new();
     }
+    let text = sanitize_invisible(text);
     let mut lines = Vec::new();
     let mut current = String::new();
     let mut current_width = 0.0f32;
@@ -178,6 +181,13 @@ fn blend_pixel(pixmap: &mut Pixmap, x: i32, y: i32, color: Rgba) {
     data[index + 3] = 255;
 }
 
+/// A glyph is drawable only when the loaded font actually contains it.
+/// fontdue otherwise paints the `.notdef` box (or a slash) for every missing
+/// character, which looks like a corrupted card.
+fn glyph_is_drawable(font: &Font, ch: char) -> bool {
+    !ch.is_whitespace() && font.lookup_glyph_index(ch) != 0
+}
+
 fn draw_text(
     pixmap: &mut Pixmap,
     font: &Font,
@@ -188,9 +198,13 @@ fn draw_text(
     color: Rgba,
 ) {
     let mut pen = x;
-    for ch in text.chars() {
+    for ch in sanitize_invisible(text).chars() {
         if ch.is_whitespace() {
             pen += font.metrics(ch, size).advance_width;
+            continue;
+        }
+        if !glyph_is_drawable(font, ch) {
+            // Never draw a `.notdef` box: skip tofu and keep the rest intact.
             continue;
         }
         let (metrics, bitmap) = font.rasterize(ch, size);
@@ -628,5 +642,26 @@ mod tests {
         let line = hardware_line(&ctx, &incident("Game.exe"));
         assert!(line.contains("| Pagefile: 13.4 GiB fixed (E:)"), "{line}");
         assert!(!line.contains("GiB / 13.4"), "{line}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn invisible_and_missing_glyphs_never_draw_notdef() {
+        let font = load_font().expect("system font");
+        assert_eq!(sanitize_invisible("A\u{200E}B"), "AB");
+        assert!(glyph_is_drawable(&font, 'A'));
+        assert!(!glyph_is_drawable(&font, '\u{10FFFF}'));
+
+        let render = |text: &str| {
+            let mut pixmap = Pixmap::new(WIDTH as u32, HEIGHT as u32).expect("pixmap");
+            pixmap.fill(BG.color());
+            draw_text(&mut pixmap, &font, text, 8.0, 40.0, 24.0, TEXT);
+            pixmap.data().to_vec()
+        };
+        assert_eq!(
+            render("AB"),
+            render("A\u{200E}\u{10FFFF}B"),
+            "invisible/missing glyphs must leave no .notdef pixels"
+        );
     }
 }

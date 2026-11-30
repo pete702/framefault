@@ -173,48 +173,35 @@ pub fn run(signals: &[Signal], ruleset: &RuleSet) -> Analysis {
 
     let mut incidents = Vec::new();
     for (nearby, time, is_fallback) in work {
-        let findings = findings_from(&nearby, ruleset);
-        if findings.is_empty() {
+        let ranked = findings_from(&nearby, ruleset);
+        if ranked.is_empty() {
             continue;
         }
+        let first_is_process = ranked[0].1;
+        let first_verdict = ranked[0].0.verdict.clone();
+        let first_confidence = ranked[0].0.confidence.clone();
 
+        // The process crash/hang keeps its own readable headline. A companion
+        // event (6008, storage, WHEA, TDR, BSOD) may outrank it, but a pure
+        // Info app crash must never steal the title from a Medium/High signal.
+        let process_title = merged_dmp_title(&nearby).or_else(|| {
+            nearby.iter().find_map(|signal| {
+                crate::rules::headline(signal).or_else(|| crate::rules::bugcheck_headline(signal))
+            })
+        });
         let title = if is_fallback {
-            // The highest-scoring finding already carries the decoded bugcheck
-            // verdict when one exists. Prefer it over re-parsing arbitrary
-            // detail text, which may contain an unrelated `0x...` address
-            // (storage errors, for example).
-            findings
-                .first()
-                .map(|finding| finding.verdict.clone())
-                .or_else(|| {
-                    nearby
-                        .iter()
-                        .find_map(|signal| crate::rules::bugcheck_headline(signal))
-                })
-                .or_else(|| {
-                    nearby
-                        .iter()
-                        .find(|s| !s.provider.is_empty())
-                        .map(|s| s.provider.clone())
-                })
-                .unwrap_or_else(|| "Crash incident".to_owned())
+            // A fallback group is anchored by a system event, so the ranked
+            // verdict is already the right title (never a nearby Winlogon).
+            first_verdict
+        } else if first_is_process {
+            process_title.unwrap_or(first_verdict)
+        } else if confidence_rank(&first_confidence) >= 2 {
+            first_verdict
         } else {
-            merged_dmp_title(&nearby)
-                .or_else(|| {
-                    nearby.iter().find_map(|signal| {
-                        crate::rules::headline(signal)
-                            .or_else(|| crate::rules::bugcheck_headline(signal))
-                    })
-                })
-                .or_else(|| {
-                    nearby
-                        .iter()
-                        .find(|s| !s.provider.is_empty())
-                        .map(|s| s.provider.clone())
-                })
-                .unwrap_or_else(|| "Crash incident".to_owned())
+            process_title.unwrap_or(first_verdict)
         };
 
+        let findings: Vec<Finding> = ranked.into_iter().map(|(finding, _)| finding).collect();
         incidents.push(Incident {
             title,
             time,
@@ -234,11 +221,14 @@ pub fn run(signals: &[Signal], ruleset: &RuleSet) -> Analysis {
     }
 }
 
-fn findings_from(signals: &[&Signal], ruleset: &RuleSet) -> Vec<Finding> {
+fn findings_from(signals: &[&Signal], ruleset: &RuleSet) -> Vec<(Finding, bool)> {
     let mut grouped: HashMap<String, Finding> = HashMap::new();
     let mut sources: HashMap<String, HashSet<&'static str>> = HashMap::new();
     // (is_dmp, has_informative_module) for the displayed dmp/Event 1000 verdict.
     let mut display: HashMap<String, (bool, bool)> = HashMap::new();
+    // Group keys that describe the crashing process itself (not a companion
+    // event). The title selector uses this to avoid losing the process name.
+    let mut process_findings: HashMap<String, bool> = HashMap::new();
 
     for signal in signals {
         for rule in &ruleset.rules {
@@ -255,6 +245,19 @@ fn findings_from(signals: &[&Signal], ruleset: &RuleSet) -> Vec<Finding> {
                 .as_ref()
                 .map(|identity| format!("crash:{}", identity.group_key()))
                 .unwrap_or_else(|| verdict.clone());
+            let is_process = identity.is_some()
+                || matches!(
+                    rule.id.as_str(),
+                    "application_hang_1002"
+                        | "ue_oom_flag"
+                        | "ue_out_of_video_memory"
+                        | "ue_fatal_or_ensure"
+                        | "unity_crash"
+                );
+            process_findings
+                .entry(group_key.clone())
+                .and_modify(|flag| *flag |= is_process)
+                .or_insert(is_process);
             sources
                 .entry(group_key.clone())
                 .or_default()
@@ -356,10 +359,33 @@ fn findings_from(signals: &[&Signal], ruleset: &RuleSet) -> Vec<Finding> {
         }
     }
 
-    let mut findings: Vec<Finding> = grouped.into_values().collect();
-    findings.sort_by_key(|finding| (std::cmp::Reverse(finding.score), finding.verdict.clone()));
+    let mut findings: Vec<(String, Finding)> = grouped.into_iter().collect();
+    findings.sort_by_key(|(_, finding)| {
+        (
+            std::cmp::Reverse(confidence_rank(&finding.confidence)),
+            std::cmp::Reverse(finding.score),
+            finding.verdict.clone(),
+        )
+    });
     findings.truncate(12);
     findings
+        .into_iter()
+        .map(|(key, finding)| {
+            let is_process = process_findings.get(&key).copied().unwrap_or(false);
+            (finding, is_process)
+        })
+        .collect()
+}
+
+/// Confidence ordering for the visible first finding: High > Medium > Info.
+fn confidence_rank(confidence: &str) -> u8 {
+    if confidence.eq_ignore_ascii_case("High") {
+        3
+    } else if confidence.eq_ignore_ascii_case("Medium") {
+        2
+    } else {
+        1
+    }
 }
 
 /// App part of a title: everything before " - ", lowercased.

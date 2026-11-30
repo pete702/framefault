@@ -255,8 +255,12 @@ fn markdown_without_context(analysis: &Analysis) -> String {
                     }
                     if !finding.next_steps.is_empty() {
                         out.push_str("\nNext steps:\n\n");
-                        for step in &finding.next_steps {
-                            out.push_str(&format!("1. {}\n", crate::redact::redact(step)));
+                        for (step_index, step) in finding.next_steps.iter().enumerate() {
+                            out.push_str(&format!(
+                                "{}. {}\n",
+                                step_index + 1,
+                                crate::redact::redact(step)
+                            ));
                         }
                     }
                     if let Some(link) = finding
@@ -622,6 +626,27 @@ mod tests {
             md.contains("- TDR override: TdrLevel=0 (recovery disabled!)"),
             "{md}"
         );
+    }
+
+    #[test]
+    fn next_steps_are_numbered_one_two_three() {
+        let mut selected = incident("Game.exe", "GPU driver timeout");
+        selected.findings[0].next_steps = vec![
+            "First step".to_owned(),
+            "Second step".to_owned(),
+            "Third step".to_owned(),
+        ];
+        let md = markdown_with_context(
+            &Analysis::Results {
+                incidents: vec![selected],
+                note: None,
+            },
+            &SystemContext::default(),
+        );
+        assert!(md.contains("1. First step"), "{md}");
+        assert!(md.contains("2. Second step"), "{md}");
+        assert!(md.contains("3. Third step"), "{md}");
+        assert!(!md.contains("1. Second step"), "{md}");
     }
 
     #[test]
