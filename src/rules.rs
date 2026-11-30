@@ -323,7 +323,21 @@ fn labelled_bugcheck(text: &str) -> Option<u32> {
 }
 
 /// Short, human headline for a bugcheck: decoded stop code.
+///
+/// Only signals that are actually bugchecks may be decoded: BugCheck 1001,
+/// Kernel-Power 41, or a kernel dump that carries an explicit BugcheckCode.
+/// Any other signal (storage 153, Winlogon, a GPU driver event) can contain
+/// arbitrary `0x...` addresses in its text and must not become a fake BSOD.
+fn is_bugcheck_signal(signal: &crate::model::Signal) -> bool {
+    signal.event_id == Some(1001)
+        || signal.event_id == Some(41)
+        || (signal.source == "dmp" && signal.get("BugcheckCode").is_some())
+}
+
 pub fn bugcheck_code(signal: &crate::model::Signal) -> Option<u32> {
+    if !is_bugcheck_signal(signal) {
+        return None;
+    }
     // The explicit field is authoritative. BugcheckParameter1=0x... must never
     // win over BugcheckCode=59.
     if let Some(raw) = signal.get("BugcheckCode") {
@@ -351,7 +365,11 @@ pub fn bugcheck_headline(signal: &crate::model::Signal) -> Option<String> {
 
 pub fn is_safe_link(link: &str) -> bool {
     let lower = link.to_ascii_lowercase();
-    lower.starts_with("https://") || lower.starts_with("http://")
+    (lower.starts_with("https://") || lower.starts_with("http://"))
+        && link.is_ascii()
+        && !link
+            .chars()
+            .any(|c| c.is_ascii_control() || c.is_whitespace())
 }
 
 fn sanitize_links(set: &mut RuleSet) {
@@ -548,5 +566,64 @@ link = "https://example.com/rules"
         assert!(is_safe_link("http://example.com"));
         assert!(!is_safe_link("ms-settings:display"));
         assert!(!is_safe_link("file:///C:/calc.exe"));
+    }
+
+    #[test]
+    fn safe_links_reject_whitespace_control_and_non_ascii() {
+        assert!(is_safe_link("https://example.com/rules?x=1"));
+        assert!(is_safe_link("http://example.com"));
+        assert!(!is_safe_link("https://example.com/a b"));
+        assert!(!is_safe_link("https://example.com\nhttps://evil.example"));
+        assert!(!is_safe_link("https://example.com/\u{0007}"));
+        assert!(!is_safe_link("https://example.com/\u{200E}"));
+        assert!(!is_safe_link("https://example.com/тест"));
+        assert!(!is_safe_link("ms-settings:display"));
+        assert!(!is_safe_link("file:///C:/calc.exe"));
+    }
+
+    #[test]
+    fn bugcheck_is_decoded_only_for_real_bugcheck_signals() {
+        use crate::model::Signal;
+
+        let now = chrono::Local::now();
+
+        // Storage 153 with a block address that looks like a stop code.
+        let mut disk = Signal::new("eventlog", now);
+        disk.provider = "stornvme".to_owned();
+        disk.event_id = Some(153);
+        disk.detail =
+            "The IO operation at logical block address 0x9b6c04 for Disk 0 was retried.".to_owned();
+        assert_eq!(bugcheck_code(&disk), None);
+        assert_eq!(bugcheck_headline(&disk), None);
+
+        // Winlogon 1002 is not a bugcheck even with a BugcheckCode field.
+        let mut winlogon = Signal::new("eventlog", now);
+        winlogon.provider = "Microsoft-Windows-Winlogon".to_owned();
+        winlogon.event_id = Some(1002);
+        winlogon.detail = "BugcheckCode=59\n".to_owned();
+        assert_eq!(bugcheck_code(&winlogon), None);
+
+        // Kernel-Power 41 and BugCheck 1001 are allowed.
+        let mut power = Signal::new("eventlog", now);
+        power.event_id = Some(41);
+        power.detail = "BugcheckCode 159".to_owned();
+        assert_eq!(bugcheck_code(&power), Some(159));
+
+        let mut bugcheck = Signal::new("eventlog", now);
+        bugcheck.event_id = Some(1001);
+        bugcheck.detail = "BugcheckCode=59".to_owned();
+        assert_eq!(bugcheck_code(&bugcheck), Some(59));
+
+        // A kernel dump is allowed only with an explicit BugcheckCode field.
+        let mut dump = Signal::new("dmp", now);
+        dump.fields
+            .insert("BugcheckCode".to_owned(), "59".to_owned());
+        assert_eq!(bugcheck_code(&dump), Some(59));
+
+        let mut dump_without_code = Signal::new("dmp", now);
+        dump_without_code
+            .fields
+            .insert("ExceptionCode".to_owned(), "c0000005".to_owned());
+        assert_eq!(bugcheck_code(&dump_without_code), None);
     }
 }

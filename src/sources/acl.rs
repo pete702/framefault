@@ -6,7 +6,7 @@
 //! Chromium's `install_dir_access.cc`.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 use crate::model::Signal;
 
@@ -31,6 +31,10 @@ const ACCESS_DENIED_CALLBACK_ACE_TYPE: u8 = 10;
 const ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE: u8 = 11;
 const ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE: u8 = 12;
 
+/// ACE_HEADER.AceFlags: the ACE only applies to child objects, never to the
+/// object that owns the DACL.
+const INHERIT_ONLY_ACE: u8 = 0x08;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AceKind {
     Allow,
@@ -41,6 +45,8 @@ enum AceKind {
 struct ParsedAce {
     kind: AceKind,
     mask: u32,
+    /// ACE_HEADER.AceFlags, e.g. INHERIT_ONLY_ACE.
+    flags: u8,
     /// Textual SID, upper-cased on Windows and normalised by comparison helpers.
     sid: String,
 }
@@ -67,6 +73,12 @@ fn grants_read_or_execute(mask: u32) -> bool {
 /// for both the specific SID and ALL APPLICATION PACKAGES, mirroring Windows
 /// DACL evaluation.
 fn missing_app_packages_from_aces(aces: &[ParsedAce]) -> bool {
+    // INHERIT_ONLY ACEs belong to child objects only; they neither grant nor
+    // deny access to the folder whose DACL we are reading.
+    let aces: Vec<&ParsedAce> = aces
+        .iter()
+        .filter(|ace| ace.flags & INHERIT_ONLY_ACE == 0)
+        .collect();
     let specific_allowed = aces.iter().any(|allow| {
         allow.kind == AceKind::Allow
             && is_specific_appcontainer_sid(&allow.sid)
@@ -88,6 +100,19 @@ fn missing_app_packages_from_aces(aces: &[ParsedAce]) -> bool {
     specific_allowed && !all_packages_effectively_allowed
 }
 
+/// True only for a local absolute drive path such as `C:\Games\Game.exe`.
+/// UNC (`\\server\share`), device (`\\?\`, `\\.\`), drive-relative (`C:...`)
+/// and plain relative paths are rejected: reading their DACL would reach a
+/// network share or a different machine, or has no folder to inspect.
+fn local_absolute_path(raw: &str) -> Option<PathBuf> {
+    let path = Path::new(raw);
+    match path.components().next() {
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)) => {}
+        _ => return None,
+    }
+    path.is_absolute().then_some(path.to_path_buf())
+}
+
 /// First AppPath/ModulePath whose parent is not a Windows system directory.
 fn app_dir_for_signal(signal: &Signal) -> Option<PathBuf> {
     for field in ["AppPath", "ModulePath"] {
@@ -98,7 +123,10 @@ fn app_dir_for_signal(signal: &Signal) -> Option<PathBuf> {
         if raw_path.is_empty() {
             continue;
         }
-        let Some(dir) = Path::new(raw_path).parent() else {
+        let Some(path) = local_absolute_path(raw_path) else {
+            continue;
+        };
+        let Some(dir) = path.parent() else {
             continue;
         };
         if is_system_dir(dir) {
@@ -285,7 +313,12 @@ unsafe fn parse_ace(ace: *mut core::ffi::c_void) -> Option<ParsedAce> {
         return None;
     }
     let sid = sid_to_string(PSID(base.add(sid_offset) as *mut core::ffi::c_void))?;
-    Some(ParsedAce { kind, mask, sid })
+    Some(ParsedAce {
+        kind,
+        mask,
+        flags: header.AceFlags,
+        sid,
+    })
 }
 
 /// Object ACEs store an optional object-type GUID and inherited-object-type
@@ -338,6 +371,7 @@ mod tests {
         ParsedAce {
             kind: AceKind::Allow,
             mask,
+            flags: 0,
             sid: sid.to_owned(),
         }
     }
@@ -346,7 +380,22 @@ mod tests {
         ParsedAce {
             kind: AceKind::Deny,
             mask,
+            flags: 0,
             sid: sid.to_owned(),
+        }
+    }
+
+    fn allow_inherit_only(mask: u32, sid: &str) -> ParsedAce {
+        ParsedAce {
+            flags: INHERIT_ONLY_ACE,
+            ..allow(mask, sid)
+        }
+    }
+
+    fn deny_inherit_only(mask: u32, sid: &str) -> ParsedAce {
+        ParsedAce {
+            flags: INHERIT_ONLY_ACE,
+            ..deny(mask, sid)
         }
     }
 
@@ -413,6 +462,53 @@ mod tests {
             allow(READ_EXECUTE, "S-1-15-2-1"),
             deny(READ_EXECUTE, "S-1-15-2-1"),
         ]));
+    }
+
+    #[test]
+    fn inherit_only_aces_do_not_affect_the_folder_itself() {
+        // A grant or deny that only applies to child objects must be ignored.
+        assert!(!missing_app_packages_from_aces(&[allow_inherit_only(
+            READ_EXECUTE,
+            "S-1-15-2-123"
+        )]));
+        assert!(missing_app_packages_from_aces(&[
+            allow(READ_EXECUTE, "S-1-15-2-123"),
+            allow_inherit_only(READ_EXECUTE, "S-1-15-2-1"),
+        ]));
+        assert!(missing_app_packages_from_aces(&[
+            allow(READ_EXECUTE, "S-1-15-2-123"),
+            deny_inherit_only(READ_EXECUTE, "S-1-15-2-123"),
+        ]));
+    }
+
+    #[test]
+    fn unc_relative_and_device_app_paths_are_ignored() {
+        let mut signal = Signal::new("eventlog", chrono::Local::now());
+        for raw in [
+            r"\\192.0.2.1\share\Game.exe",
+            r"//host/share/x.exe",
+            r"\\?\UNC\host\share\Game.exe",
+            r"\\?\C:\Games\Game.exe",
+            r"Game.exe",
+            r"\Games\Game.exe",
+            r"C:Games\Game.exe",
+        ] {
+            signal.fields.insert("AppPath".to_owned(), raw.to_owned());
+            signal.fields.remove("ModulePath");
+            assert_eq!(
+                app_dir_for_signal(&signal),
+                None,
+                "path must be rejected: {raw}"
+            );
+        }
+
+        signal
+            .fields
+            .insert("AppPath".to_owned(), r"D:\Games\Game\Game.exe".to_owned());
+        assert_eq!(
+            app_dir_for_signal(&signal),
+            Some(PathBuf::from(r"D:\Games\Game"))
+        );
     }
 
     #[test]
@@ -492,11 +588,12 @@ mod tests {
     #[test]
     fn parse_ace_reads_kind_mask_and_sid() {
         // Minimal ACE for S-1-5-18: header (4) + mask (4) + SID (12).
-        fn ace_bytes(ace_type: u8, mask: u32) -> (Vec<u8>, *mut core::ffi::c_void) {
+        fn ace_bytes(ace_type: u8, ace_flags: u8, mask: u32) -> (Vec<u8>, *mut core::ffi::c_void) {
             let sid = [1u8, 1, 0, 0, 0, 0, 0, 5, 0x12, 0, 0, 0];
             let size = 8 + sid.len();
             let mut bytes = vec![0u8; size];
             bytes[0] = ace_type;
+            bytes[1] = ace_flags;
             bytes[2..4].copy_from_slice(&(size as u16).to_le_bytes());
             bytes[4..8].copy_from_slice(&mask.to_le_bytes());
             bytes[8..].copy_from_slice(&sid);
@@ -504,17 +601,20 @@ mod tests {
             (bytes, pointer)
         }
 
-        let (allow_bytes, allow_pointer) = ace_bytes(ACCESS_ALLOWED_ACE_TYPE, FILE_READ_DATA);
+        let (allow_bytes, allow_pointer) =
+            ace_bytes(ACCESS_ALLOWED_ACE_TYPE, INHERIT_ONLY_ACE, FILE_READ_DATA);
         let allow = unsafe { parse_ace(allow_pointer) }.expect("allowed ACE");
         assert_eq!(allow.kind, AceKind::Allow);
         assert_eq!(allow.mask, FILE_READ_DATA);
+        assert_eq!(allow.flags, INHERIT_ONLY_ACE);
         assert_eq!(allow.sid, "S-1-5-18");
         drop(allow_bytes);
 
-        let (deny_bytes, deny_pointer) = ace_bytes(ACCESS_DENIED_ACE_TYPE, FILE_EXECUTE);
+        let (deny_bytes, deny_pointer) = ace_bytes(ACCESS_DENIED_ACE_TYPE, 0, FILE_EXECUTE);
         let deny = unsafe { parse_ace(deny_pointer) }.expect("denied ACE");
         assert_eq!(deny.kind, AceKind::Deny);
         assert_eq!(deny.mask, FILE_EXECUTE);
+        assert_eq!(deny.flags, 0);
         assert_eq!(deny.sid, "S-1-5-18");
         drop(deny_bytes);
     }

@@ -125,7 +125,10 @@ pub fn run(signals: &[Signal], ruleset: &RuleSet) -> Analysis {
                 || s.source == "unity_log"
                 || s.source == "game_log"
                 || s.source == "dmp"
-                || (s.source == "eventlog" && matches!(s.event_id, Some(1000 | 1002)))
+                || (s.source == "eventlog"
+                    && (s.event_id == Some(1000)
+                        || (s.event_id == Some(1002)
+                            && s.provider.eq_ignore_ascii_case("Application Hang"))))
         })
         .collect();
     primary.sort_by_key(|s| s.t);

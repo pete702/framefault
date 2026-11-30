@@ -1485,3 +1485,64 @@ fn nvlddmkm_event_14_is_a_high_gpu_fault() {
     assert!(md.contains("- MPO:"), "{md}");
     assert!(md.contains("- HAGS:"), "{md}");
 }
+
+#[test]
+fn winlogon_1002_next_to_storage_153_is_not_a_primary_anchor_and_has_no_bsod() {
+    let ruleset = framefault::rules::load();
+    let now = Local::now();
+
+    let mut winlogon = Signal::new("eventlog", now);
+    winlogon.provider = "Microsoft-Windows-Winlogon".to_owned();
+    winlogon.event_id = Some(1002);
+    winlogon
+        .fields
+        .insert("channel".to_owned(), "System".to_owned());
+    winlogon.detail = "The winlogon notification subscriber is taking long to handle.".to_owned();
+
+    let mut disk = Signal::new("eventlog", now);
+    disk.provider = "stornvme".to_owned();
+    disk.event_id = Some(153);
+    disk.fields
+        .insert("channel".to_owned(), "System".to_owned());
+    disk.detail =
+        "The IO operation at logical block address 0x9b6c04 for Disk 0 was retried.".to_owned();
+
+    let analysis = framefault::correlate::run(&[winlogon, disk], &ruleset);
+    let Analysis::Results { incidents, .. } = &analysis else {
+        panic!("storage 153 must still be a fallback anchor, got {analysis:?}");
+    };
+    assert_eq!(incidents.len(), 1);
+    let incident = &incidents[0];
+    // A fallback title comes from the storage finding. If Winlogon 1002 were
+    // still a primary anchor, the title would be the provider name instead.
+    assert!(
+        incident.title.contains("Storage I/O fault"),
+        "Winlogon 1002 became the primary title: {}",
+        incident.title
+    );
+    assert!(
+        !incident.title.contains("Winlogon"),
+        "Winlogon leaked into the title: {}",
+        incident.title
+    );
+
+    let verdicts: Vec<&str> = incident
+        .findings
+        .iter()
+        .map(|finding| finding.verdict.as_str())
+        .collect();
+    assert!(
+        !verdicts.iter().any(|v| v.contains("BSOD")),
+        "storage 153 produced a fake BSOD: {verdicts:#?}"
+    );
+    assert!(
+        !verdicts.iter().any(|v| v.contains("009B6C04")),
+        "block address was decoded as a bugcheck: {verdicts:#?}"
+    );
+
+    let md = framefault::report::markdown_with_context(&analysis, &SystemContext::default());
+    assert!(
+        !md.contains("BSOD 0x009B6C04"),
+        "fake BSOD leaked into the report: {md}"
+    );
+}

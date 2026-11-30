@@ -2,10 +2,45 @@ use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 
 use crate::model::Signal;
 
-const IDS: &str = "EventID=153 or EventID=4101 or EventID=2004 or EventID=1000 \
-                   or EventID=1001 or EventID=1002 or EventID=41 or EventID=17 or EventID=18 \
-                   or EventID=19 or EventID=13 or EventID=14 or EventID=7 or EventID=11 \
-                   or EventID=51 or EventID=129 or EventID=6008";
+/// Application-channel events that anchor an app crash or hang. Scoped by
+/// provider so an unrelated event with the same ID (e.g. Winlogon 1002) never
+/// enters the scan.
+const APPLICATION_FILTER: &str = "(Provider[@Name='Application Error'] and EventID=1000) \
+     or (Provider[@Name='Application Hang'] and EventID=1002)";
+
+/// System-channel crash, GPU, storage and unexpected-shutdown events. IDs that
+/// are ambiguous are scoped to the provider that actually owns them.
+const SYSTEM_FILTER: &str = concat!(
+    "EventID=1001 or EventID=41 or EventID=2004 or EventID=4101 ",
+    "or (Provider[@Name='EventLog'] and EventID=6008) ",
+    "or (Provider[@Name='Microsoft-Windows-WHEA-Logger'] ",
+    "and (EventID=17 or EventID=18 or EventID=19)) ",
+    "or (Provider[@Name='nvlddmkm'] and (EventID=153 or EventID=13 or EventID=14)) ",
+    "or ((Provider[@Name='amdkmdag'] or Provider[@Name='amdwddmg'] ",
+    "or Provider[@Name='amdkmdap'] or Provider[@Name='igfxn'] ",
+    "or Provider[@Name='igdkmdn64'] or Provider[@Name='igdkmd64'] ",
+    "or Provider[@Name='igfx'] or Provider[@Name='igdlh64']) ",
+    "and (EventID=153 or EventID=4101)) ",
+    "or ((Provider[@Name='disk'] or Provider[@Name='stornvme'] ",
+    "or Provider[@Name='storahci'] or Provider[@Name='iaStorAC'] ",
+    "or Provider[@Name='iaStorV'] or Provider[@Name='nvme']) ",
+    "and (EventID=7 or EventID=11 or EventID=51 or EventID=129 or EventID=153))"
+);
+
+fn application_xpath() -> String {
+    format!("*[System[{APPLICATION_FILTER}]]")
+}
+
+fn system_xpath() -> String {
+    format!("*[System[{SYSTEM_FILTER}]]")
+}
+
+/// Combined query for an exported `.evtx` file, which is not tied to one
+/// channel name. It keeps only the same provider-scoped events, so Wininit,
+/// Kernel-General and Winlogon noise never reaches the file scan.
+fn combined_xpath() -> String {
+    format!("*[System[({APPLICATION_FILTER}) or ({SYSTEM_FILTER})]]")
+}
 
 /// Shortens detail at a word boundary, so Raw Proof and reports never end
 /// with half tokens like `F…` or `0…`.
@@ -34,10 +69,13 @@ pub fn read_recent() -> Vec<Signal> {
         EvtClose, EvtNext, EvtQuery, EvtQueryChannelPath, EvtQueryReverseDirection, EVT_HANDLE,
     };
 
-    let xpath = format!("*[System[{IDS}]]");
-    let query = HSTRING::from(xpath.as_str());
     let mut out = Vec::new();
     for channel in ["System", "Application"] {
+        let xpath = match channel {
+            "System" => system_xpath(),
+            _ => application_xpath(),
+        };
+        let query = HSTRING::from(xpath.as_str());
         let channel_name = HSTRING::from(channel);
         let mut per_channel = Vec::new();
         unsafe {
@@ -214,7 +252,7 @@ pub fn scan_evtx(path: &std::path::Path) -> Vec<Signal> {
     const WEVTUTIL_TIMEOUT: Duration = Duration::from_secs(10);
 
     // Optional fallback: exported .evtx files are read through wevtutil /lf:true.
-    let xpath = format!("*[System[{}]]", IDS);
+    let xpath = combined_xpath();
     let query = format!("/q:{xpath}");
     let mut command = Command::new(wevtutil_path());
     command
@@ -326,6 +364,23 @@ fn tag_value(xml: &str, tag: &str) -> Option<String> {
     Some(rest[gt..end].trim().to_owned())
 }
 
+/// Remove bidi/zero-width formatting characters that Windows event providers
+/// sometimes embed in message text. They are invisible in the UI, can flip the
+/// visual order of a verdict, and break link/field comparisons.
+pub fn sanitize_invisible(text: &str) -> String {
+    text.chars()
+        .filter(|ch| {
+            !matches!(
+                *ch,
+                '\u{200B}'..='\u{200F}'
+                    | '\u{FEFF}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+            )
+        })
+        .collect()
+}
+
 fn parse_xml(text: &str, channel: &str) -> Vec<Signal> {
     let mut signals = Vec::new();
     let positions: Vec<usize> = text.match_indices("<Event ").map(|(i, _)| i).collect();
@@ -367,7 +422,7 @@ fn parse_xml(text: &str, channel: &str) -> Vec<Signal> {
             let Some(close) = rest[gt + 1..].find("</Data>") else {
                 continue;
             };
-            let value = rest[gt + 1..gt + 1 + close].trim().to_owned();
+            let value = sanitize_invisible(rest[gt + 1..gt + 1 + close].trim());
             if value.is_empty() {
                 continue;
             }
@@ -688,5 +743,53 @@ mod tests {
             "detail: {}",
             signal.detail
         );
+    }
+
+    #[test]
+    fn event_6008_invisible_marks_are_stripped_from_data() {
+        let xml = "<Event xmlns=\"http://schemas.microsoft.com/win/2004/08/events/event\">\
+             <System><Provider Name=\"EventLog\" /><EventID>6008</EventID>\
+             <TimeCreated SystemTime=\"2026-11-30T10:00:00.0000000Z\" /></System>\
+             <EventData><Data Name=\"param1\">unexpected\u{200E}\u{202E} shutdown\u{200B}\u{FEFF}</Data></EventData>\
+             </Event>";
+        let signals = parse_xml(xml, "System");
+        assert_eq!(signals.len(), 1);
+        let signal = &signals[0];
+        assert_eq!(signal.event_id, Some(6008));
+        assert_eq!(signal.get("param1"), Some("unexpected shutdown"));
+        assert!(
+            !signal.detail.chars().any(|ch| matches!(
+                ch,
+                '\u{200B}'..='\u{200F}'
+                    | '\u{FEFF}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+            )),
+            "invisible characters leaked: {:?}",
+            signal.detail
+        );
+    }
+
+    #[test]
+    fn channel_queries_are_provider_scoped_and_noise_free() {
+        let system = system_xpath();
+        assert!(system.contains("Provider[@Name='stornvme']"));
+        assert!(system.contains("Provider[@Name='nvlddmkm']"));
+        assert!(system.contains("Provider[@Name='EventLog'] and EventID=6008"));
+
+        let application = application_xpath();
+        assert!(application.contains("Provider[@Name='Application Hang']"));
+        assert!(application.contains("EventID=1002"));
+        assert!(!application.contains("EventID=6008"));
+
+        let combined = combined_xpath();
+        assert!(combined.contains("Application Error"));
+        assert!(combined.contains("iaStorAC"));
+        for noise in ["Wininit", "Kernel-General", "Winlogon"] {
+            assert!(
+                !combined.contains(noise),
+                "noise provider in XPath: {noise}"
+            );
+        }
     }
 }
