@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.3.5]
+
+### Accuracy & parsers
+- **Exported `.evtx` works again.** `scan_evtx()` events now take their real `<Channel>` (`System` / `Application`) from the event XML instead of the generic `evtx` placeholder, so eventlog rules match again.
+- **XML entities decoded.** Event Log `<Data>`/attributes (`evt.rs`) and Unreal `CrashContext` text (`ue.rs`) now decode `&amp;`, `&lt;`, `&quot;` and numeric references once, so paths like `R&D.exe` reach rules, ACL checks and titles correctly. UE text split across entity-reference events is re-joined instead of truncated.
+- **Safer ACE parsing.** `parse_ace()` validates the SID revision, sub-authority count and full SID length against `AceSize`, so a malformed ACE cannot make `ConvertSidToStringSidW` read past it.
+
+### Privacy & redaction
+- `mask_env_secret()` matches `%USERNAME%`/`%COMPUTERNAME%` ASCII case-insensitively, closing leaks such as `...\Roaming\Alice\...` when the account is `alice`.
+- `sanitize_invisible()` is now applied at ingestion for WER, Unreal, game logs, dumps and ACL signals, and at the start of `redact()`, so bidi/zero-width marks from any source are stripped from the GUI, Crash Card and Markdown.
+
+### Verdicts & reports
+- Repeat counting (`Frequency:`, `[xN]`) and "Hide events from this app" use stable family keys for dynamic titles: Event 6008 shutdowns and storage I/O faults group across different shutdown times and devices.
+- Evidence lines use backtick-safe Markdown code spans, and headings escape backticks and newlines.
+- Version 0.3.5.
+
 ## [0.3.4]
 
 - **Decoded BSOD wins over a generic 6008.** A Kernel-Power 41 with a non-zero `BugcheckCode` now adds a fixed +20 to its finding (once per finding, so duplicate 41 events cannot inflate it), making `BSOD 0x...` outrank `Unexpected shutdown (Event 6008)` and own the incident title. Code 0 keeps weight 10.
