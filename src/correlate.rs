@@ -83,6 +83,16 @@ fn take_group<'a>(
     Some((nearby, newest))
 }
 
+/// Per-finding metadata used by the incident title selector.
+#[derive(Clone, Copy, Debug, Default)]
+struct FindingFlags {
+    /// The finding describes the crashing process itself (dmp/Event 1000,
+    /// Application Hang, UE/Unity).
+    is_process: bool,
+    /// A decoded Kernel-Power 41 BSOD with a non-zero bugcheck code.
+    is_power_bsod: bool,
+}
+
 /// When a dump and Application Error 1000 belong to one crash, prefer the
 /// informative dump headline (or the first known module) so an Event 1000
 /// `unknown` module cannot become the visible card title.
@@ -177,7 +187,7 @@ pub fn run(signals: &[Signal], ruleset: &RuleSet) -> Analysis {
         if ranked.is_empty() {
             continue;
         }
-        let first_is_process = ranked[0].1;
+        let first_flags = ranked[0].1;
         let first_verdict = ranked[0].0.verdict.clone();
         let first_confidence = ranked[0].0.confidence.clone();
 
@@ -189,24 +199,12 @@ pub fn run(signals: &[Signal], ruleset: &RuleSet) -> Analysis {
                 crate::rules::headline(signal).or_else(|| crate::rules::bugcheck_headline(signal))
             })
         });
-        // A decoded Kernel-Power 41 BSOD keeps its stop-code headline even
-        // when a generic Event 6008 sits in the same window.
-        let decoded_power_bsod = nearby.iter().find_map(|signal| {
-            if signal.event_id == Some(41)
-                && crate::rules::bugcheck_code(signal).is_some_and(|code| code != 0)
-            {
-                crate::rules::bugcheck_headline(signal)
-            } else {
-                None
-            }
-        });
-        let title = if decoded_power_bsod.as_deref() == Some(first_verdict.as_str()) {
-            decoded_power_bsod.unwrap_or(first_verdict)
-        } else if is_fallback {
-            // A fallback group is anchored by a system event, so the ranked
-            // verdict is already the right title (never a nearby Winlogon).
+        let title = if is_fallback || first_flags.is_power_bsod {
+            // A fallback group is anchored by a system event, and a decoded
+            // Kernel-Power 41 BSOD keeps its stop-code headline even next to
+            // a generic Event 6008 or an Info companion.
             first_verdict
-        } else if first_is_process {
+        } else if first_flags.is_process {
             process_title.unwrap_or(first_verdict)
         } else if confidence_rank(&first_confidence) >= 2 {
             first_verdict
@@ -234,14 +232,13 @@ pub fn run(signals: &[Signal], ruleset: &RuleSet) -> Analysis {
     }
 }
 
-fn findings_from(signals: &[&Signal], ruleset: &RuleSet) -> Vec<(Finding, bool)> {
+fn findings_from(signals: &[&Signal], ruleset: &RuleSet) -> Vec<(Finding, FindingFlags)> {
     let mut grouped: HashMap<String, Finding> = HashMap::new();
     let mut sources: HashMap<String, HashSet<&'static str>> = HashMap::new();
     // (is_dmp, has_informative_module) for the displayed dmp/Event 1000 verdict.
     let mut display: HashMap<String, (bool, bool)> = HashMap::new();
-    // Group keys that describe the crashing process itself (not a companion
-    // event). The title selector uses this to avoid losing the process name.
-    let mut process_findings: HashMap<String, bool> = HashMap::new();
+    // Title-selection flags per group key (process crash, decoded 41 BSOD).
+    let mut finding_flags: HashMap<String, FindingFlags> = HashMap::new();
     // A non-zero Kernel-Power 41 bugcheck earns a one-time score bonus per
     // finding, so duplicate 41 events cannot inflate it repeatedly.
     let mut bsod_bonus: HashSet<String> = HashSet::new();
@@ -261,19 +258,27 @@ fn findings_from(signals: &[&Signal], ruleset: &RuleSet) -> Vec<(Finding, bool)>
                 .as_ref()
                 .map(|identity| format!("crash:{}", identity.group_key()))
                 .unwrap_or_else(|| verdict.clone());
-            let is_process = identity.is_some()
-                || matches!(
-                    rule.id.as_str(),
-                    "application_hang_1002"
-                        | "ue_oom_flag"
-                        | "ue_out_of_video_memory"
-                        | "ue_fatal_or_ensure"
-                        | "unity_crash"
-                );
-            process_findings
+            let power_bsod = (rule.id == "kernel_power_41" || signal.event_id == Some(41))
+                && crate::rules::bugcheck_code(signal).is_some_and(|code| code != 0);
+            let flags = FindingFlags {
+                is_process: identity.is_some()
+                    || matches!(
+                        rule.id.as_str(),
+                        "application_hang_1002"
+                            | "ue_oom_flag"
+                            | "ue_out_of_video_memory"
+                            | "ue_fatal_or_ensure"
+                            | "unity_crash"
+                    ),
+                is_power_bsod: power_bsod,
+            };
+            finding_flags
                 .entry(group_key.clone())
-                .and_modify(|flag| *flag |= is_process)
-                .or_insert(is_process);
+                .and_modify(|existing| {
+                    existing.is_process |= flags.is_process;
+                    existing.is_power_bsod |= flags.is_power_bsod;
+                })
+                .or_insert(flags);
             sources
                 .entry(group_key.clone())
                 .or_default()
@@ -312,8 +317,6 @@ fn findings_from(signals: &[&Signal], ruleset: &RuleSet) -> Vec<(Finding, bool)>
                 }
             }
             entry.score += rule.weight;
-            let power_bsod = (rule.id == "kernel_power_41" || signal.event_id == Some(41))
-                && crate::rules::bugcheck_code(signal).is_some_and(|code| code != 0);
             if power_bsod && bsod_bonus.insert(group_key.clone()) {
                 // A real decoded BSOD must outrank the generic Event 6008
                 // (weight 20): 10 + 20 = 30.
@@ -394,8 +397,8 @@ fn findings_from(signals: &[&Signal], ruleset: &RuleSet) -> Vec<(Finding, bool)>
     findings
         .into_iter()
         .map(|(key, finding)| {
-            let is_process = process_findings.get(&key).copied().unwrap_or(false);
-            (finding, is_process)
+            let flags = finding_flags.get(&key).copied().unwrap_or_default();
+            (finding, flags)
         })
         .collect()
 }

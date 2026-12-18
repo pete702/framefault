@@ -362,7 +362,7 @@ fn attribute(xml: &str, start: &str, key: &str) -> Option<String> {
         return None;
     }
     let end = rest[1..].find(quote)? + 1;
-    Some(unescape_xml(&rest[1..end]))
+    Some(sanitize_invisible(&unescape_xml(&rest[1..end])))
 }
 
 fn tag_value(xml: &str, tag: &str) -> Option<String> {
@@ -370,7 +370,7 @@ fn tag_value(xml: &str, tag: &str) -> Option<String> {
     let rest = &xml[from..];
     let gt = find_tag_end(rest)? + 1;
     let end = rest[gt..].find("</")? + gt;
-    Some(unescape_xml(rest[gt..end].trim()))
+    Some(sanitize_invisible(&unescape_xml(rest[gt..end].trim())))
 }
 
 /// Remove bidi/zero-width formatting characters that Windows event providers
@@ -511,7 +511,8 @@ impl Builder {
     }
 
     fn push_line(&mut self, line: &str) {
-        self.detail.push_str(line);
+        let line = sanitize_invisible(line);
+        self.detail.push_str(&line);
         self.detail.push('\n');
         if let Some(value) = line.strip_prefix("Source:") {
             self.provider = value.trim().to_owned();
@@ -889,5 +890,45 @@ mod tests {
             "detail: {}",
             signal.detail
         );
+    }
+
+    #[test]
+    fn invisible_marks_are_stripped_from_provider_names_and_data_names() {
+        let xml = r#"<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+<System>
+<Provider Name="Evil&#x202E;Provider" />
+<EventID>1000</EventID>
+<TimeCreated SystemTime="2026-11-20T10:11:12.0000000Z" />
+<Channel>Application</Channel>
+</System>
+<EventData>
+<Data Name="App&#x202E;Name">Game.exe</Data>
+</EventData>
+</Event>"#;
+
+        let signals = parse_xml(xml, "Application");
+        assert_eq!(signals.len(), 1);
+        let signal = &signals[0];
+        assert_eq!(signal.provider, "EvilProvider");
+        assert_eq!(signal.get("AppName"), Some("Game.exe"));
+        assert!(
+            !signal.detail.chars().any(|ch| ch == '\u{202E}'),
+            "detail: {}",
+            signal.detail
+        );
+    }
+
+    #[test]
+    fn text_fallback_strips_invisible_marks_from_source_and_detail() {
+        let text = "Event[0]\nSource: Evil\u{202E}Provider\nEvent ID: 1000\n\
+                    Date: 2026-11-20T10:11:12.0000000Z\n\
+                    Faulting application name: Game\u{200F}.exe\n";
+        let signals = parse_text(text, "Application");
+        assert_eq!(signals.len(), 1);
+        let signal = &signals[0];
+        assert_eq!(signal.provider, "EvilProvider");
+        assert!(!signal.detail.contains('\u{202E}'));
+        assert!(!signal.detail.contains('\u{200F}'));
+        assert!(signal.detail.contains("Game.exe"), "{}", signal.detail);
     }
 }

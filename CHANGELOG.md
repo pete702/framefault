@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.6]
+
+### Accuracy & parsers
+- **Provider/Data/Channel bidi cleanup.** Event Log attributes and tag values (`Provider`, `Data Name`, `Channel`, `EventID`) and text-fallback lines are now sanitized too, closing the GUI Raw Proof gap for crafted `.evtx` or provider names.
+- **Kernel-Power 41 title flag.** Incident titles use an explicit `FindingFlags { is_process, is_power_bsod }` instead of comparing verdict strings, so a decoded BSOD keeps its stop-code title even with an external `Info` override.
+- **Unknown UE entities preserved.** An unrecognized `&name;` in Unreal `CrashContext` text is kept verbatim instead of disappearing, matching Event Log handling.
+
+### Verdicts & UI
+- Crash Card whitespace advances even when the font has no glyph for that code point, keeping measurement and drawing in sync for every character.
+- `USERNAME`/`COMPUTERNAME` masking folds Unicode case (Cyrillic/Greek names and expansions), so `Петро`/`петро` variants are redacted outside `\Users\` paths too.
+- Version 0.3.6.
+
 ## [0.3.5]
 
 ### Accuracy & parsers

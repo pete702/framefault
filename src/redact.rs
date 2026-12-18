@@ -31,35 +31,76 @@ fn mask_env_secret(input: &str, var: &str, replacement: &str) -> String {
     let Ok(value) = std::env::var(var) else {
         return input.to_string();
     };
+    mask_secret_value(input, &value, replacement)
+}
+
+/// Replace standalone occurrences of `value` in `input`, ASCII- and
+/// Unicode-case-insensitively. Windows compares identities through its
+/// uppercase table; folding both sides with Unicode lowercase is a privacy
+/// superset (it can over-mask, never leak) and covers Cyrillic/Greek names.
+fn mask_secret_value(input: &str, value: &str, replacement: &str) -> String {
     if value.len() < 3 {
         return input.to_string();
     }
     // Replace the identity only as a standalone token. A blunt substring
     // replace corrupts unrelated handles and URLs (e.g. `pete7` inside
-    // `pete702` in a GitHub link). Windows identities are case-insensitive,
-    // so compare ASCII case-insensitively while preserving the input text.
+    // `pete702` in a GitHub link).
     let chars: Vec<char> = input.chars().collect();
-    let needle: Vec<char> = value.chars().map(|ch| ch.to_ascii_lowercase()).collect();
-    let mut out = String::with_capacity(input.len());
-    let mut i = 0usize;
-    while i < chars.len() {
-        let matches_token = i + needle.len() <= chars.len()
-            && chars[i..i + needle.len()]
-                .iter()
-                .zip(&needle)
-                .all(|(ch, wanted)| ch.to_ascii_lowercase() == *wanted);
-        if matches_token {
-            let before_ok = i == 0 || !is_token_char(chars[i - 1]);
-            let after = i + needle.len();
-            let after_ok = after == chars.len() || !is_token_char(chars[after]);
-            if before_ok && after_ok {
-                out.push_str(replacement);
-                i = after;
-                continue;
+    let needle: Vec<char> = value.chars().flat_map(char::to_lowercase).collect();
+    if needle.is_empty() {
+        return input.to_string();
+    }
+
+    // Fold the input char by char. `boundary[i]` is the original char index at
+    // folded position `i` when it lands on an original char boundary, or None
+    // inside an expansion such as 'İ' -> "i\u{307}".
+    let mut folded: Vec<char> = Vec::with_capacity(chars.len());
+    let mut boundary: Vec<Option<usize>> = Vec::with_capacity(chars.len() + 1);
+    boundary.push(Some(0));
+    for (index, ch) in chars.iter().enumerate() {
+        let lowered: Vec<char> = ch.to_lowercase().collect();
+        for (offset, lower) in lowered.iter().enumerate() {
+            folded.push(*lower);
+            boundary.push(if offset + 1 == lowered.len() {
+                Some(index + 1)
+            } else {
+                None
+            });
+        }
+    }
+
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut position = 0usize;
+    while position + needle.len() <= folded.len() {
+        if boundary[position].is_some() && folded[position..position + needle.len()] == needle[..] {
+            let end = position + needle.len();
+            if let (Some(start_orig), Some(end_orig)) = (boundary[position], boundary[end]) {
+                let before_ok = start_orig == 0 || !is_token_char(chars[start_orig - 1]);
+                let after_ok = end_orig == chars.len() || !is_token_char(chars[end_orig]);
+                if before_ok && after_ok {
+                    ranges.push((start_orig, end_orig));
+                    position = end;
+                    continue;
+                }
             }
         }
-        out.push(chars[i]);
-        i += 1;
+        position += 1;
+    }
+    if ranges.is_empty() {
+        return input.to_string();
+    }
+
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+    for (start, end) in ranges {
+        for ch in &chars[cursor..start] {
+            out.push(*ch);
+        }
+        out.push_str(replacement);
+        cursor = end;
+    }
+    for ch in &chars[cursor..] {
+        out.push(*ch);
     }
     out
 }
@@ -937,6 +978,36 @@ mod tests {
             !out.to_ascii_lowercase()
                 .contains(&user.to_ascii_lowercase()),
             "case-variant username leaked: {out}"
+        );
+    }
+
+    #[test]
+    fn secret_value_masking_is_unicode_case_insensitive() {
+        assert_eq!(
+            mask_secret_value(
+                r"C:\Data\Roaming\Петро\config.json",
+                "петро",
+                "[REDACTED-USER]"
+            ),
+            r"C:\Data\Roaming\[REDACTED-USER]\config.json"
+        );
+        assert_eq!(
+            mask_secret_value("host ПЕТРО.contoso", "петро", "[REDACTED-HOST]"),
+            "host [REDACTED-HOST].contoso"
+        );
+        // Standalone-only: a token that contains the name is untouched.
+        assert_eq!(
+            mask_secret_value(r"C:\Users\pete702\app", "pete7", "[REDACTED-USER]"),
+            r"C:\Users\pete702\app"
+        );
+        assert_eq!(
+            mask_secret_value(r"C:\Data\PETE7\x", "pete7", "[REDACTED-USER]"),
+            r"C:\Data\[REDACTED-USER]\x"
+        );
+        // A char whose lowercase expands still maps back to whole chars.
+        assert_eq!(
+            mask_secret_value("host İstanbul ok", "i\u{307}stanbul", "HOST"),
+            "host HOST ok"
         );
     }
 }

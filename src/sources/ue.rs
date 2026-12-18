@@ -169,8 +169,9 @@ fn read_tags(text: &str) -> HashMap<String, String> {
                     // quick-xml 0.42 emits `&amp;` / `&#65;` as a separate
                     // GeneralRef event; decode it and glue the text back.
                     let encoded = format!("&{};", &*reference);
-                    if let Ok(decoded) = quick_xml::escape::unescape(&encoded) {
-                        value.push_str(&decoded);
+                    match quick_xml::escape::unescape(&encoded) {
+                        Ok(decoded) => value.push_str(&decoded),
+                        Err(_) => value.push_str(&encoded),
                     }
                 }
             }
@@ -266,6 +267,16 @@ mod tests {
         assert_eq!(
             map.get("errormessage").map(String::as_str),
             Some("<boom> \"x\"")
+        );
+    }
+
+    #[test]
+    fn unknown_entity_reference_is_kept_verbatim() {
+        let map =
+            read_tags("<CrashContext><GameName>A&amp;B &unknown; C</GameName></CrashContext>");
+        assert_eq!(
+            map.get("gamename").map(String::as_str),
+            Some("A&B &unknown; C")
         );
     }
 }

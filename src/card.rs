@@ -97,13 +97,15 @@ fn load_font() -> Result<Font, String> {
     ))
 }
 
-/// Advance width of a glyph the loaded font can actually draw. Missing glyphs
-/// return `None`, so measuring and drawing skip exactly the same characters.
+/// Advance width of a character as measured and drawn. Whitespace always
+/// advances (even when the font has no glyph for that code point); any other
+/// missing glyph returns `None`, so measuring and drawing skip exactly the
+/// same characters.
 fn glyph_advance(font: &Font, ch: char, size: f32) -> Option<f32> {
-    if font.lookup_glyph_index(ch) == 0 {
-        return None;
+    if ch.is_whitespace() || font.lookup_glyph_index(ch) != 0 {
+        return Some(font.metrics(ch, size).advance_width);
     }
-    Some(font.metrics(ch, size).advance_width)
+    None
 }
 
 fn text_width(font: &Font, text: &str, size: f32) -> f32 {
@@ -688,6 +690,25 @@ mod tests {
         assert!(
             text_width(&font, "ABC", 24.0) > text_width(&font, plain, 24.0),
             "a real glyph must still add width"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn whitespace_without_a_glyph_still_advances_the_pen() {
+        let font = load_font().expect("system font");
+        let space = ['\u{1680}', '\u{2003}', '\u{2028}', '\u{2029}', '\u{3000}']
+            .into_iter()
+            .find(|ch| ch.is_whitespace() && font.lookup_glyph_index(*ch) == 0)
+            .expect("expected at least one whitespace code point without a glyph");
+        assert!(
+            glyph_advance(&font, space, 24.0).is_some(),
+            "whitespace must advance even without a glyph"
+        );
+        let spaced = format!("A{space}B");
+        assert!(
+            text_width(&font, &spaced, 24.0) > text_width(&font, "AB", 24.0),
+            "whitespace without a glyph must still count in text_width"
         );
     }
 }

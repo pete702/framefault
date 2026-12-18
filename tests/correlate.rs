@@ -1737,3 +1737,52 @@ fn storage_repeats_are_counted_across_different_devices() {
         "storage faults on different devices must still count as repeats: {incidents:#?}"
     );
 }
+
+#[test]
+fn info_confidence_power_41_bsod_still_owns_the_title() {
+    let mut ruleset = framefault::rules::load();
+    let power_rule = ruleset
+        .rules
+        .iter_mut()
+        .find(|rule| rule.id == "kernel_power_41")
+        .expect("kernel_power_41 rule missing");
+    power_rule.confidence = "Info".to_owned();
+    power_rule.weight = 20;
+
+    let now = Local::now();
+    let mut app = Signal::new("eventlog", now);
+    app.provider = "Application Error".to_owned();
+    app.event_id = Some(1000);
+    app.fields
+        .insert("channel".to_owned(), "Application".to_owned());
+    app.fields
+        .insert("FaultingApplicationName".to_owned(), "Game.exe".to_owned());
+    app.fields
+        .insert("ExceptionCode".to_owned(), "c0000005".to_owned());
+    app.detail = "Faulting application name: Game.exe\n".to_owned();
+
+    let mut power = Signal::new("eventlog", now);
+    power.provider = "Microsoft-Windows-Kernel-Power".to_owned();
+    power.event_id = Some(41);
+    power
+        .fields
+        .insert("channel".to_owned(), "System".to_owned());
+    power.detail = "BugcheckCode=159\n".to_owned();
+
+    let analysis = framefault::correlate::run(&[app, power], &ruleset);
+    let Analysis::Results { incidents, .. } = &analysis else {
+        panic!("expected incidents, got {analysis:?}");
+    };
+    assert_eq!(incidents.len(), 1);
+    let incident = &incidents[0];
+    assert!(
+        incident.findings[0].verdict.contains("BSOD 0x0000009F"),
+        "41 must still be the first finding: {:#?}",
+        incident.findings
+    );
+    assert!(
+        incident.title.contains("BSOD 0x0000009F"),
+        "an Info-confidence 41 BSOD must keep its stop-code title: {}",
+        incident.title
+    );
+}
