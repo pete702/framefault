@@ -36,8 +36,9 @@ fn mask_env_secret(input: &str, var: &str, replacement: &str) -> String {
 
 /// Replace standalone occurrences of `value` in `input`, ASCII- and
 /// Unicode-case-insensitively. Windows compares identities through its
-/// uppercase table; folding both sides with Unicode lowercase is a privacy
-/// superset (it can over-mask, never leak) and covers Cyrillic/Greek names.
+/// uppercase table, so both sides are folded with Unicode uppercase: this maps
+/// final sigma `ς` and `σ` to `Σ` just like Windows (lowercase folding would
+/// leave `ς` vs `σ` distinct) and covers Cyrillic/Greek names.
 fn mask_secret_value(input: &str, value: &str, replacement: &str) -> String {
     if value.len() < 3 {
         return input.to_string();
@@ -46,22 +47,22 @@ fn mask_secret_value(input: &str, value: &str, replacement: &str) -> String {
     // replace corrupts unrelated handles and URLs (e.g. `pete7` inside
     // `pete702` in a GitHub link).
     let chars: Vec<char> = input.chars().collect();
-    let needle: Vec<char> = value.chars().flat_map(char::to_lowercase).collect();
+    let needle: Vec<char> = value.chars().flat_map(char::to_uppercase).collect();
     if needle.is_empty() {
         return input.to_string();
     }
 
     // Fold the input char by char. `boundary[i]` is the original char index at
     // folded position `i` when it lands on an original char boundary, or None
-    // inside an expansion such as 'İ' -> "i\u{307}".
+    // inside an expansion such as 'ß' -> "SS".
     let mut folded: Vec<char> = Vec::with_capacity(chars.len());
     let mut boundary: Vec<Option<usize>> = Vec::with_capacity(chars.len() + 1);
     boundary.push(Some(0));
     for (index, ch) in chars.iter().enumerate() {
-        let lowered: Vec<char> = ch.to_lowercase().collect();
-        for (offset, lower) in lowered.iter().enumerate() {
-            folded.push(*lower);
-            boundary.push(if offset + 1 == lowered.len() {
+        let uppered: Vec<char> = ch.to_uppercase().collect();
+        for (offset, upper) in uppered.iter().enumerate() {
+            folded.push(*upper);
+            boundary.push(if offset + 1 == uppered.len() {
                 Some(index + 1)
             } else {
                 None
@@ -1004,9 +1005,18 @@ mod tests {
             mask_secret_value(r"C:\Data\PETE7\x", "pete7", "[REDACTED-USER]"),
             r"C:\Data\[REDACTED-USER]\x"
         );
-        // A char whose lowercase expands still maps back to whole chars.
+        // Windows' uppercase table maps final sigma ς and σ both to Σ.
         assert_eq!(
-            mask_secret_value("host İstanbul ok", "i\u{307}stanbul", "HOST"),
+            mask_secret_value("host ΝΊΚΟΣ ok", "Νίκος", "HOST"),
+            "host HOST ok"
+        );
+        assert_eq!(
+            mask_secret_value("user νίκος here", "ΝΊΚΟΣ", "[REDACTED-USER]"),
+            "user [REDACTED-USER] here"
+        );
+        // A char whose uppercase expands still maps back to whole chars.
+        assert_eq!(
+            mask_secret_value("host STRASSE ok", "straße", "HOST"),
             "host HOST ok"
         );
     }

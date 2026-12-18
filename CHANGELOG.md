@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.7]
+
+- **Greek final sigma redaction.** `mask_secret_value()` now folds with Unicode uppercase instead of lowercase, matching the Windows upcase table for `ς`/`σ` (both → `Σ`), so `USERNAME`/`COMPUTERNAME` like `Νίκος` are masked against `ΝΊΚΟΣ`/`νίκος` records too. Expansion handling (`ß` → `SS`) is covered by a test.
+- Version 0.3.7.
+
 ## [0.3.6]
 
 ### Accuracy & parsers
