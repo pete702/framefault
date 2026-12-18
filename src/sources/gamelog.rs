@@ -196,15 +196,17 @@ fn parse(path: &Path) -> Option<Signal> {
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
+    let name = crate::sources::evt::sanitize_invisible(&name);
     parse_text(&name, &text, time)
 }
 
 fn parse_text(name: &str, text: &str, time: DateTime<chrono::Local>) -> Option<Signal> {
     let mut matched = Vec::new();
     for line in text.lines().rev().take(TAIL_LINES) {
+        let line = crate::sources::evt::sanitize_invisible(line);
         let lower = line.to_ascii_lowercase();
         if MARKERS.iter().any(|marker| marker_matches(&lower, marker)) {
-            matched.push(line.to_owned());
+            matched.push(line);
         }
     }
     if matched.is_empty() {

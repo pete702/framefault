@@ -479,9 +479,8 @@ fn read_driver_name(
         .iter()
         .map(|pair| u16::from_le_bytes(*pair))
         .collect();
-    let name = String::from_utf16_lossy(&units)
-        .trim_end_matches('\0')
-        .to_owned();
+    let name = String::from_utf16_lossy(&units);
+    let name = crate::sources::evt::sanitize_invisible(name.trim_end_matches('\0'));
     (!name.is_empty()).then_some(name)
 }
 
@@ -580,7 +579,7 @@ fn module_for_address(modules: &MinidumpModuleList, address: u64) -> Option<&Min
 }
 
 fn module_basename(name: &str) -> String {
-    name.rsplit(['\\', '/']).next().unwrap_or(name).to_owned()
+    crate::sources::evt::sanitize_invisible(name.rsplit(['\\', '/']).next().unwrap_or(name))
 }
 
 /// Process name for the shared Event 1000 headline. Windows LocalDumps uses
@@ -604,9 +603,13 @@ fn process_name_from_filename(path: &Path) -> Option<String> {
     };
     let stem_lower = stem.to_ascii_lowercase();
     if let Some(pos) = stem_lower.find(".exe.") {
-        return Some(stem[..pos + ".exe".len()].to_owned());
+        return Some(crate::sources::evt::sanitize_invisible(
+            &stem[..pos + ".exe".len()],
+        ));
     }
-    stem_lower.ends_with(".exe").then(|| stem.to_owned())
+    stem_lower
+        .ends_with(".exe")
+        .then(|| crate::sources::evt::sanitize_invisible(stem))
 }
 
 fn is_gpu_module(name: &str) -> bool {

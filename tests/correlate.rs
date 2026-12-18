@@ -1661,3 +1661,79 @@ fn decoded_kernel_power_41_bsod_outranks_event_6008() {
         incident.title
     );
 }
+
+#[test]
+fn event_6008_repeats_are_counted_despite_dynamic_title_times() {
+    let ruleset = framefault::rules::load();
+    let t1 = Local::now() - Duration::days(2);
+    let t2 = t1 + Duration::days(1);
+
+    let signal = |t, detail: &str| {
+        let mut signal = Signal::new("eventlog", t);
+        signal.provider = "EventLog".to_owned();
+        signal.event_id = Some(6008);
+        signal
+            .fields
+            .insert("channel".to_owned(), "System".to_owned());
+        signal.detail = detail.to_owned();
+        signal
+    };
+    let first = signal(t1, "Data[0]=10:00:00\nData[1]=30.11.2026\n");
+    let second = signal(t2, "Data[0]=11:00:00\nData[1]=01.12.2026\n");
+
+    let mut analysis = framefault::correlate::run(&[first, second], &ruleset);
+    let Analysis::Results { incidents, .. } = &mut analysis else {
+        panic!("expected incidents, got {analysis:?}");
+    };
+    assert_eq!(incidents.len(), 2, "{incidents:#?}");
+    assert_ne!(
+        incidents[0].title, incidents[1].title,
+        "6008 titles carry the shutdown time and date"
+    );
+    framefault::correlate::attach_frequencies(incidents);
+    assert!(
+        incidents.iter().all(|incident| incident.repeat_count == 2),
+        "dynamic 6008 titles must still count as repeats: {incidents:#?}"
+    );
+    assert!(
+        incidents
+            .iter()
+            .all(|incident| incident.first_seen == Some(t1)),
+        "{incidents:#?}"
+    );
+}
+
+#[test]
+fn storage_repeats_are_counted_across_different_devices() {
+    let ruleset = framefault::rules::load();
+    let t1 = Local::now() - Duration::days(2);
+    let t2 = t1 + Duration::days(1);
+
+    let signal = |t, device: &str| {
+        let mut signal = Signal::new("eventlog", t);
+        signal.provider = "stornvme".to_owned();
+        signal.event_id = Some(153);
+        signal
+            .fields
+            .insert("channel".to_owned(), "System".to_owned());
+        signal.detail = format!("Data[0]={device}\n");
+        signal
+    };
+    let first = signal(t1, r"\Device\Harddisk1\DR1");
+    let second = signal(t2, r"\Device\Harddisk2\DR2");
+
+    let mut analysis = framefault::correlate::run(&[first, second], &ruleset);
+    let Analysis::Results { incidents, .. } = &mut analysis else {
+        panic!("expected incidents, got {analysis:?}");
+    };
+    assert_eq!(incidents.len(), 2, "{incidents:#?}");
+    assert_ne!(
+        incidents[0].title, incidents[1].title,
+        "storage titles name the device"
+    );
+    framefault::correlate::attach_frequencies(incidents);
+    assert!(
+        incidents.iter().all(|incident| incident.repeat_count == 2),
+        "storage faults on different devices must still count as repeats: {incidents:#?}"
+    );
+}

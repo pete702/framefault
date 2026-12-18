@@ -24,7 +24,7 @@ pub enum IncidentFilter {
 }
 
 fn app_key(title: &str) -> String {
-    title.split(" - ").next().unwrap_or(title).trim().to_owned()
+    crate::correlate::title_app_key(title)
 }
 
 fn short_cpu(cpu: &str) -> String {

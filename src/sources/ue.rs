@@ -181,9 +181,9 @@ fn read_tags(text: &str) -> HashMap<String, String> {
             }
             Ok(Event::End(_)) => {
                 if let Some(tag) = current.take() {
-                    let trimmed = value.trim();
-                    if !trimmed.is_empty() {
-                        out.entry(tag).or_insert_with(|| trimmed.to_owned());
+                    let cleaned = crate::sources::evt::sanitize_invisible(value.trim());
+                    if !cleaned.is_empty() {
+                        out.entry(tag).or_insert(cleaned);
                     }
                 }
                 value.clear();

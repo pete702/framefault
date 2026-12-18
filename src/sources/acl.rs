@@ -175,18 +175,18 @@ pub fn crash_acl_signals(signals: &[Signal]) -> Vec<Signal> {
         let provider = signal
             .get("FaultingApplicationName")
             .or_else(|| signal.get("AppName"))
-            .map(str::to_owned)
+            .map(crate::sources::evt::sanitize_invisible)
             .or_else(|| {
                 dir.file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
+                    .map(|name| crate::sources::evt::sanitize_invisible(&name.to_string_lossy()))
             })
             .unwrap_or_else(|| "AppContainer app".to_owned());
         let mut acl = Signal::new("acl", signal.t);
         acl.provider = provider;
-        acl.detail = format!(
+        acl.detail = crate::sources::evt::sanitize_invisible(&format!(
             "Sandbox ACL missing ALL APPLICATION PACKAGES (S-1-15-2-1) on {} (specific AppContainer SID present)",
             dir.display()
-        );
+        ));
         out.push(acl);
     }
     out

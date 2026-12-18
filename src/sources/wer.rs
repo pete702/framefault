@@ -213,19 +213,19 @@ fn parse(path: &Path) -> Option<Signal> {
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        let key = key.trim();
-        let value = value.trim();
+        let key = crate::sources::evt::sanitize_invisible(key.trim());
+        let value = crate::sources::evt::sanitize_invisible(value.trim());
         if key.is_empty() || value.is_empty() {
             continue;
         }
         if key.to_ascii_lowercase().starts_with("loadedmodule") {
-            modules.push(value.to_owned());
-            if !is_system_dll_path(value) {
+            modules.push(value.clone());
+            if !is_system_dll_path(&value) {
                 detail_lines.push(format!("{key}={value}"));
             }
         } else {
             detail_lines.push(format!("{key}={value}"));
-            fields.insert(key.to_owned(), value.to_owned());
+            fields.insert(key, value);
         }
     }
 
@@ -364,5 +364,38 @@ mod tests {
             assert_eq!(live_kernel_141_code("plain crash", &with_code), Some("141"));
         }
         assert_eq!(live_kernel_141_code("plain crash", &live), None);
+    }
+
+    #[test]
+    fn invisible_bidi_marks_in_report_wer_are_stripped() {
+        let unique = format!(
+            "framefault-wer-bidi-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock")
+                .as_nanos()
+        );
+        let dir = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&dir).expect("create temp wer dir");
+        let report = dir.join("Report.wer");
+        std::fs::write(
+            &report,
+            "EventType=ApplicationCrash\r\nReportCreateTimeStamp=2026-11-25T10:00:00\r\nAppName=Evil\u{202E}.exe\r\nLoadedModule[1]=C:\\Games\\Bad\u{200F}.dll\r\n",
+        )
+        .expect("write wer");
+
+        let signals = scan(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(signals.len(), 1);
+        let signal = &signals[0];
+        assert_eq!(signal.get("AppName"), Some("Evil.exe"));
+        assert!(!signal.detail.contains('\u{202E}'), "{}", signal.detail);
+        assert!(!signal.detail.contains('\u{200F}'), "{}", signal.detail);
+        assert!(!signal
+            .loaded_modules
+            .iter()
+            .any(|module| module.contains('\u{200F}')));
     }
 }

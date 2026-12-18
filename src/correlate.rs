@@ -411,14 +411,42 @@ fn confidence_rank(confidence: &str) -> u8 {
     }
 }
 
-/// App part of a title: everything before " - ", lowercased.
+/// Stable "app / family" part of a title. Normal crash titles keep the text
+/// before " - "; dynamic verdict titles (Event 6008 time/date, storage device)
+/// collapse to a family so repeats still count and hiding works across them.
+pub fn title_app_key(title: &str) -> String {
+    let head = title.split(" - ").next().unwrap_or(title).trim();
+    let lower = head.to_ascii_lowercase();
+    if lower.starts_with("unexpected shutdown at ")
+        || lower.starts_with("windows did not shut down cleanly")
+    {
+        return "Unexpected shutdown (Event 6008)".to_owned();
+    }
+    if lower.starts_with("storage i/o fault") {
+        return "Storage I/O fault".to_owned();
+    }
+    head.to_owned()
+}
+
+/// Stable verdict key for frequency counting (same collapsing as titles).
+fn stable_verdict_key(verdict: &str) -> String {
+    let trimmed = verdict.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("unexpected shutdown at ")
+        || lower.starts_with("windows did not shut down cleanly")
+    {
+        return "unexpected shutdown (event 6008)".to_owned();
+    }
+    if lower.starts_with("storage i/o fault") {
+        return "storage i/o fault".to_owned();
+    }
+    trimmed.to_owned()
+}
+
+/// App part of a title: everything before " - ", lowercased, with dynamic
+/// verdict families collapsed.
 fn repeated_app_key(title: &str) -> String {
-    title
-        .split(" - ")
-        .next()
-        .unwrap_or(title)
-        .trim()
-        .to_lowercase()
+    title_app_key(title).to_lowercase()
 }
 
 /// Counts repeated (app, primary verdict) crashes across the incident list
@@ -433,7 +461,7 @@ pub fn attach_frequencies(incidents: &mut [Incident]) {
         let verdict = incident
             .findings
             .first()
-            .map(|finding| finding.verdict.clone())
+            .map(|finding| stable_verdict_key(&finding.verdict))
             .unwrap_or_default();
         let entry = groups.entry((app, verdict)).or_insert((0, incident.time));
         entry.0 += 1;
@@ -447,7 +475,7 @@ pub fn attach_frequencies(incidents: &mut [Incident]) {
         let verdict = incident
             .findings
             .first()
-            .map(|finding| finding.verdict.clone())
+            .map(|finding| stable_verdict_key(&finding.verdict))
             .unwrap_or_default();
         let Some((count, earliest)) = groups.get(&(app, verdict)) else {
             continue;

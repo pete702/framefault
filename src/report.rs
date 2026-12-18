@@ -218,6 +218,34 @@ fn header(ctx: &SystemContext, analysis: &Analysis) -> String {
     out
 }
 
+/// Inline Markdown code span that survives backticks in the content.
+fn inline_code(text: &str) -> String {
+    let mut longest = 0usize;
+    let mut run = 0usize;
+    for ch in text.chars() {
+        if ch == '`' {
+            run += 1;
+            longest = longest.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    let fence = "`".repeat(longest + 1);
+    let pad = if text.starts_with('`') || text.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{pad}{text}{pad}{fence}")
+}
+
+/// One-line Markdown text for headings: no raw newlines or backticks.
+fn heading_text(text: &str) -> String {
+    crate::redact::redact(text)
+        .replace(['\r', '\n'], " ")
+        .replace('`', "\\`")
+}
+
 fn markdown_without_context(analysis: &Analysis) -> String {
     let mut out = String::new();
     match analysis {
@@ -230,7 +258,7 @@ fn markdown_without_context(analysis: &Analysis) -> String {
                     "## Incident {} - {} - {}\n\n",
                     index + 1,
                     incident.time.format("%Y-%m-%d %H:%M:%S"),
-                    crate::redact::redact(&incident.title)
+                    heading_text(&incident.title)
                 ));
                 if let Some(frequency) = frequency_label(incident) {
                     out.push_str(&frequency);
@@ -239,16 +267,14 @@ fn markdown_without_context(analysis: &Analysis) -> String {
                 for finding in &incident.findings {
                     out.push_str(&format!(
                         "### {} `[{} | {} source(s)]`\n\n",
-                        crate::redact::redact(&finding.verdict),
+                        heading_text(&finding.verdict),
                         finding.confidence,
                         finding.source_count
                     ));
                     out.push_str("Evidence chain:\n\n");
                     for line in &finding.evidence {
-                        out.push_str(&format!(
-                            "- `{}`\n",
-                            crate::redact::redact(&clean_evidence_for_report(line))
-                        ));
+                        let cleaned = crate::redact::redact(&clean_evidence_for_report(line));
+                        out.push_str(&format!("- {}\n", inline_code(&cleaned)));
                     }
                     if let Some(note) = &finding.note {
                         out.push_str(&format!("\n> Note: {}\n", crate::redact::redact(note)));
@@ -666,5 +692,27 @@ mod tests {
         assert!(md.contains("ExceptionCode=c0000005"), "{md}");
         assert!(!md.contains("ProcessId="), "{md}");
         assert!(!md.contains("4242"), "{md}");
+    }
+
+    #[test]
+    fn markdown_escapes_backticks_and_strips_bidi() {
+        let mut selected = incident("Game `Name`\u{202E}.exe", "Verdict `tick`");
+        selected.findings[0]
+            .evidence
+            .push("2026-11-25 10:00:00 | game_log | Game.log | line `tick` here".to_owned());
+        let md = markdown_with_context(
+            &Analysis::Results {
+                incidents: vec![selected],
+                note: None,
+            },
+            &SystemContext::default(),
+        );
+        assert!(!md.contains('\u{202E}'), "{md}");
+        assert!(md.contains("Game \\`Name\\`.exe"), "{md}");
+        assert!(md.contains("Verdict \\`tick\\`"), "{md}");
+        assert!(
+            md.contains("- ``2026-11-25 10:00:00 | game_log | Game.log | line `tick` here``"),
+            "{md}"
+        );
     }
 }

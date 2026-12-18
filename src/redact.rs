@@ -3,7 +3,9 @@
 //! names) are deliberately kept because they are what makes a report useful.
 
 pub fn redact(input: &str) -> String {
-    let mut out = input.to_string();
+    // Strip invisible/bidi formatting first: it is invisible to readers and
+    // can visually reorder a verdict in pasted reports and cards.
+    let mut out = crate::sources::evt::sanitize_invisible(input);
     out = mask_file_urls(&out);
     out = mask_profile_paths(&out);
     out = mask_emails(&out);
