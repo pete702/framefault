@@ -144,24 +144,54 @@ fn detail_from_map(map: &HashMap<String, String>) -> String {
 
 fn read_tags(text: &str) -> HashMap<String, String> {
     let mut reader = Reader::from_str(text);
-    reader.config_mut().trim_text(true);
     let mut out = HashMap::new();
     let mut current: Option<String> = None;
+    let mut value = String::new();
 
     loop {
         match reader.read_event() {
             Ok(Event::Start(event)) => {
                 current = Some(event.name().as_ref().to_ascii_lowercase());
+                value.clear();
             }
             Ok(Event::Text(event)) => {
-                if let Some(tag) = &current {
-                    let value = event.into_inner().into_owned();
-                    if !value.is_empty() {
-                        out.entry(tag.clone()).or_insert(value);
+                if current.is_some() {
+                    // quick-xml keeps entity references escaped in BytesText.
+                    let raw = event.into_inner().into_owned();
+                    match quick_xml::escape::unescape(&raw) {
+                        Ok(decoded) => value.push_str(&decoded),
+                        Err(_) => value.push_str(&raw),
                     }
                 }
             }
-            Ok(Event::Empty(_)) | Ok(Event::End(_)) => current = None,
+            Ok(Event::GeneralRef(reference)) => {
+                if current.is_some() {
+                    // quick-xml 0.42 emits `&amp;` / `&#65;` as a separate
+                    // GeneralRef event; decode it and glue the text back.
+                    let encoded = format!("&{};", &*reference);
+                    if let Ok(decoded) = quick_xml::escape::unescape(&encoded) {
+                        value.push_str(&decoded);
+                    }
+                }
+            }
+            Ok(Event::CData(data)) => {
+                if current.is_some() {
+                    value.push_str(&data.into_inner());
+                }
+            }
+            Ok(Event::End(_)) => {
+                if let Some(tag) = current.take() {
+                    let trimmed = value.trim();
+                    if !trimmed.is_empty() {
+                        out.entry(tag).or_insert_with(|| trimmed.to_owned());
+                    }
+                }
+                value.clear();
+            }
+            Ok(Event::Empty(_)) => {
+                current = None;
+                value.clear();
+            }
             Ok(Event::Eof) | Err(_) => break,
             _ => {}
         }
@@ -225,5 +255,17 @@ mod tests {
         let _ = fs::remove_file(&path);
         assert_eq!(accepted, 1, "a tag inside the first 4 KiB must be accepted");
         assert_eq!(rejected, 0, "a tag beyond 4 KiB must not trigger a scan");
+    }
+
+    #[test]
+    fn xml_entities_are_decoded_in_text_values() {
+        let map = read_tags(
+            "<CrashContext><GameName>AT&amp;T</GameName><ErrorMessage>&lt;boom&gt; &quot;x&quot;</ErrorMessage></CrashContext>",
+        );
+        assert_eq!(map.get("gamename").map(String::as_str), Some("AT&T"));
+        assert_eq!(
+            map.get("errormessage").map(String::as_str),
+            Some("<boom> \"x\"")
+        );
     }
 }

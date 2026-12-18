@@ -358,7 +358,22 @@ unsafe fn parse_ace(ace: *mut core::ffi::c_void) -> Option<ParsedAce> {
     if sid_offset + 8 > header.AceSize as usize {
         return None;
     }
-    let sid = sid_to_string(PSID(base.add(sid_offset) as *mut core::ffi::c_void))?;
+    // A SID is revision (1) + sub-authority count (1) + authority (6) plus
+    // 4 bytes per sub-authority. Bound the whole SID by this ACE's size so a
+    // malformed ACE cannot make ConvertSidToStringSidW read past it.
+    let sid_ptr = base.add(sid_offset);
+    if *sid_ptr != 1 {
+        return None;
+    }
+    let sub_authorities = *sid_ptr.add(1) as usize;
+    if sub_authorities > 15 {
+        return None;
+    }
+    let sid_len = 8 + sub_authorities * 4;
+    if sid_offset + sid_len > header.AceSize as usize {
+        return None;
+    }
+    let sid = sid_to_string(PSID(sid_ptr as *mut core::ffi::c_void))?;
     Some(ParsedAce {
         kind,
         mask,
@@ -717,5 +732,20 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn truncated_sid_inside_ace_is_rejected() {
+        // ACE header (4) + mask (4) + SID header (8) = 16 bytes. The SID
+        // claims 15 sub-authorities (68 bytes) but the ACE ends at 16.
+        let mut bytes = vec![0u8; 16];
+        bytes[0] = ACCESS_ALLOWED_ACE_TYPE;
+        bytes[2..4].copy_from_slice(&16u16.to_le_bytes());
+        bytes[8] = 1; // SID revision
+        bytes[9] = 15; // SubAuthorityCount
+        bytes[10..16].copy_from_slice(&[0, 0, 0, 0, 0, 1]);
+        let pointer = bytes.as_mut_ptr() as *mut core::ffi::c_void;
+        assert!(unsafe { parse_ace(pointer) }.is_none());
     }
 }

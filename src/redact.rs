@@ -34,13 +34,19 @@ fn mask_env_secret(input: &str, var: &str, replacement: &str) -> String {
     }
     // Replace the identity only as a standalone token. A blunt substring
     // replace corrupts unrelated handles and URLs (e.g. `pete7` inside
-    // `pete702` in a GitHub link).
+    // `pete702` in a GitHub link). Windows identities are case-insensitive,
+    // so compare ASCII case-insensitively while preserving the input text.
     let chars: Vec<char> = input.chars().collect();
-    let needle: Vec<char> = value.chars().collect();
+    let needle: Vec<char> = value.chars().map(|ch| ch.to_ascii_lowercase()).collect();
     let mut out = String::with_capacity(input.len());
     let mut i = 0usize;
     while i < chars.len() {
-        if chars[i..].starts_with(&needle) {
+        let matches_token = i + needle.len() <= chars.len()
+            && chars[i..i + needle.len()]
+                .iter()
+                .zip(&needle)
+                .all(|(ch, wanted)| ch.to_ascii_lowercase() == *wanted);
+        if matches_token {
             let before_ok = i == 0 || !is_token_char(chars[i - 1]);
             let after = i + needle.len();
             let after_ok = after == chars.len() || !is_token_char(chars[after]);
@@ -901,6 +907,34 @@ mod tests {
         assert_eq!(
             redact("Physical Address: 11-22-33-44-55-66"),
             "Physical Address: [REDACTED-MAC]"
+        );
+    }
+
+    #[test]
+    fn env_identity_is_masked_case_insensitively() {
+        let Ok(user) = std::env::var("USERNAME") else {
+            return;
+        };
+        if user.len() < 3 {
+            return;
+        }
+        let other_case: String = user
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_lowercase() {
+                    ch.to_ascii_uppercase()
+                } else {
+                    ch.to_ascii_lowercase()
+                }
+            })
+            .collect();
+        let sample = format!(r"C:\Data\Roaming\{other_case}\config.json");
+        let out = redact(&sample);
+        assert!(out.contains("[REDACTED-USER]"), "{out}");
+        assert!(
+            !out.to_ascii_lowercase()
+                .contains(&user.to_ascii_lowercase()),
+            "case-variant username leaked: {out}"
         );
     }
 }

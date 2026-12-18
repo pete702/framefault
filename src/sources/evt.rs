@@ -339,6 +339,14 @@ fn find_tag_end(text: &str) -> Option<usize> {
     None
 }
 
+/// Decode the predefined XML entities and numeric character references once.
+/// Malformed references stay verbatim so one bad value cannot drop an event.
+fn unescape_xml(value: &str) -> String {
+    quick_xml::escape::unescape(value)
+        .map(|decoded| decoded.into_owned())
+        .unwrap_or_else(|_| value.to_owned())
+}
+
 fn attribute(xml: &str, start: &str, key: &str) -> Option<String> {
     let from = xml.find(start)? + start.len();
     let rest = &xml[from..];
@@ -354,7 +362,7 @@ fn attribute(xml: &str, start: &str, key: &str) -> Option<String> {
         return None;
     }
     let end = rest[1..].find(quote)? + 1;
-    Some(rest[1..end].to_owned())
+    Some(unescape_xml(&rest[1..end]))
 }
 
 fn tag_value(xml: &str, tag: &str) -> Option<String> {
@@ -362,7 +370,7 @@ fn tag_value(xml: &str, tag: &str) -> Option<String> {
     let rest = &xml[from..];
     let gt = find_tag_end(rest)? + 1;
     let end = rest[gt..].find("</")? + gt;
-    Some(rest[gt..end].trim().to_owned())
+    Some(unescape_xml(rest[gt..end].trim()))
 }
 
 /// Remove bidi/zero-width formatting characters that Windows event providers
@@ -406,12 +414,17 @@ fn parse_xml(text: &str, channel: &str) -> Vec<Signal> {
             continue;
         };
 
+        // Exported .evtx events carry their real channel in <Channel>; the
+        // generic scan_evtx name "evtx" must never reach Rule::matches.
+        let event_channel = tag_value(chunk, "<Channel")
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| channel.to_owned());
+
         let mut signal = Signal::new("eventlog", time);
         signal.provider = provider;
         signal.event_id = event_id;
-        signal
-            .fields
-            .insert("channel".to_owned(), channel.to_owned());
+        signal.fields.insert("channel".to_owned(), event_channel);
 
         let mut detail = String::new();
         for (data_index, (offset, _)) in chunk.match_indices("<Data").enumerate() {
@@ -427,7 +440,7 @@ fn parse_xml(text: &str, channel: &str) -> Vec<Signal> {
             let Some(close) = rest[gt + 1..].find("</Data>") else {
                 continue;
             };
-            let value = sanitize_invisible(rest[gt + 1..gt + 1 + close].trim());
+            let value = sanitize_invisible(&unescape_xml(rest[gt + 1..gt + 1 + close].trim()));
             if value.is_empty() {
                 continue;
             }
@@ -816,5 +829,65 @@ mod tests {
                 | '\u{2060}'..='\u{2064}'
                 | '\u{2066}'..='\u{2069}'
         )));
+    }
+
+    #[test]
+    fn exported_evtx_event_uses_channel_from_xml() {
+        let xml = r#"<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+<System>
+<Provider Name="nvlddmkm" />
+<EventID>153</EventID>
+<TimeCreated SystemTime="2026-11-20T10:11:12.0000000Z" />
+<Channel>System</Channel>
+</System>
+<EventData><Data Name="param1">GPUID</Data></EventData>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+<System>
+<Provider Name="Application Error" />
+<EventID>1000</EventID>
+<TimeCreated SystemTime="2026-11-20T10:11:12.0000000Z" />
+<Channel>Application</Channel>
+</System>
+<EventData><Data Name="FaultingApplicationName">Game.exe</Data></EventData>
+</Event>"#;
+
+        let signals = parse_xml(xml, "evtx");
+        assert_eq!(signals.len(), 2);
+        assert_eq!(signals[0].get("channel"), Some("System"));
+        assert_eq!(signals[1].get("channel"), Some("Application"));
+    }
+
+    #[test]
+    fn xml_entities_are_decoded_in_attributes_and_data() {
+        let xml = r#"<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+<System>
+<Provider Name="R&amp;D Lab" />
+<EventID>1000</EventID>
+<TimeCreated SystemTime="2026-11-20T10:11:12.0000000Z" />
+<Channel>Application</Channel>
+</System>
+<EventData>
+<Data Name="FaultingApplicationName">R&amp;D.exe</Data>
+<Data Name="Note">&lt;x&gt; &quot;y&quot; &apos;z&apos; &#65;</Data>
+</EventData>
+</Event>"#;
+
+        let signals = parse_xml(xml, "Application");
+        assert_eq!(signals.len(), 1);
+        let signal = &signals[0];
+        assert_eq!(signal.provider, "R&D Lab");
+        assert_eq!(signal.get("FaultingApplicationName"), Some("R&D.exe"));
+        assert_eq!(signal.get("Note"), Some("<x> \"y\" 'z' A"));
+        assert!(
+            signal.detail.contains("FaultingApplicationName=R&D.exe"),
+            "detail: {}",
+            signal.detail
+        );
+        assert!(
+            !signal.detail.contains("&amp;"),
+            "detail: {}",
+            signal.detail
+        );
     }
 }
