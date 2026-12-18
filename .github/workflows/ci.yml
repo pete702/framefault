@@ -132,12 +132,23 @@ jobs:
 
       - name: Build release notes
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          # Include every CHANGELOG section newer than the previous published
+          # release (e.g. 0.3.5 + 0.3.6 + 0.3.7 for the 0.3.7 release), so the
+          # release history is always complete even after several versions
+          # were pushed together.
+          previous=$(gh release list --exclude-drafts --limit 30 --json tagName,createdAt --jq 'sort_by(.createdAt) | reverse | .[].tagName' 2>/dev/null | grep -v "^v${VERSION}$" | head -n1 | sed 's/^v//' || true)
           section=$(mktemp)
-          awk -v version="${VERSION}" '
-            $0 == "## " version || $0 == "## [" version "]" { found = 1; next }
-            found && /^## / { exit }
-            found { print }
+          awk -v previous="${previous}" '
+            BEGIN {
+              stop1 = (previous == "" ? "" : "## " previous);
+              stop2 = (previous == "" ? "" : "## [" previous "]");
+            }
+            /^# Changelog/ { next }
+            stop1 != "" && ($0 == stop1 || $0 == stop2) { exit }
+            { print }
           ' CHANGELOG.md > "$section" 2>/dev/null || true
           {
             echo "One clear verdict for Windows apps, GPU drivers, BSODs, and PC game crashes. Read-only diagnostics across Event Log, WER, user-mode .dmp, Unreal/Unity logs, and app/game logs — with an anonymous report you can paste anywhere."
